@@ -18,7 +18,7 @@ app.add_middleware(
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY", "")
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
-ONEID_API_URL = os.environ.get("ONEID_API_URL", "https://oneid-icvq.onrender.com").rstrip("/")
+ONEID_API_URL = os.environ.get("ONEID_API_URL", "https://oneid-ruddy.vercel.app").rstrip("/")
 ALLOWED_EXTENSIONS = {".mp4", ".webm", ".mov", ".mkv", ".avi"}
 
 class OneIDCompleteRequest(BaseModel):
