@@ -5,7 +5,7 @@ from urllib.parse import quote
 import httpx
 import psycopg
 from psycopg.rows import dict_row
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -35,6 +35,23 @@ def get_neon_conn():
     if not _neon_ready:
         with conn.cursor() as cur:
             cur.execute("""
+                CREATE TABLE IF NOT EXISTS nova_oneid_links (
+                    oneid_user_id TEXT PRIMARY KEY,
+                    legacy_supabase_user_id TEXT,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE TABLE IF NOT EXISTS nova_videos (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    storage_path TEXT,
+                    user_id TEXT,
+                    uploader_name TEXT NOT NULL DEFAULT 'NOVA Studio',
+                    description TEXT,
+                    like_count INTEGER NOT NULL DEFAULT 0,
+                    content_type TEXT NOT NULL DEFAULT 'video/mp4',
+                    video_data BYTEA,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
                 CREATE TABLE IF NOT EXISTS nova_video_stats (
                     video_id TEXT PRIMARY KEY,
                     like_count INTEGER NOT NULL DEFAULT 0
@@ -86,22 +103,55 @@ def health():
     return {"status": "ok"}
 
 
+def _public_base_url(request: Request) -> str:
+    base = str(request.base_url).rstrip("/")
+    if request.headers.get("x-forwarded-proto") == "https" and base.startswith("http://"):
+        base = "https://" + base[7:]
+    return base
+
+
 @app.get("/api/videos")
-async def list_videos():
+async def list_videos(request: Request):
+    neon = get_neon_conn()
+    if neon:
+        base = _public_base_url(request)
+        with neon, neon.cursor() as cur:
+            cur.execute("""
+                SELECT v.id, v.title, v.storage_path, v.created_at,
+                       COALESCE(s.like_count, v.like_count, 0) AS like_count,
+                       v.uploader_name, v.description
+                FROM nova_videos v
+                LEFT JOIN nova_video_stats s ON s.video_id = v.id
+                ORDER BY v.created_at DESC
+            """)
+            rows = cur.fetchall()
+        videos = []
+        for r in rows:
+            v = dict(r)
+            v["created_at"] = v["created_at"].isoformat() if v.get("created_at") else None
+            v["url"] = f"{base}/api/videos/{v['id']}/stream"
+            videos.append(v)
+        return videos
+
+    if not SUPABASE_URL or not SUPABASE_ANON_KEY:
+        return []
     headers = config_headers()
-    async with httpx.AsyncClient(timeout=30) as client:
-        response = await client.get(
-            f"{SUPABASE_URL}/rest/v1/videos",
-            headers=headers,
-            params={"select": "id,title,storage_path,created_at,like_count,uploader_name,description", "order": "created_at.desc"},
-        )
-        if response.is_error:
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
             response = await client.get(
                 f"{SUPABASE_URL}/rest/v1/videos",
                 headers=headers,
-                params={"select": "id,title,storage_path,created_at", "order": "created_at.desc"},
+                params={"select": "id,title,storage_path,created_at,like_count,uploader_name,description", "order": "created_at.desc"},
             )
-    raise_upstream(response)
+            if response.is_error:
+                response = await client.get(
+                    f"{SUPABASE_URL}/rest/v1/videos",
+                    headers=headers,
+                    params={"select": "id,title,storage_path,created_at", "order": "created_at.desc"},
+                )
+        raise_upstream(response)
+    except httpx.HTTPError:
+        return []
     videos = response.json()
     for video in videos:
         path = quote(video["storage_path"], safe="/")
@@ -112,21 +162,45 @@ async def list_videos():
 
 
 @app.get("/api/videos/{video_id}")
-async def get_video(video_id: str):
+async def get_video(video_id: str, request: Request):
+    neon = get_neon_conn()
+    if neon:
+        base = _public_base_url(request)
+        with neon, neon.cursor() as cur:
+            cur.execute("""
+                SELECT v.id, v.title, v.storage_path, v.created_at,
+                       COALESCE(s.like_count, v.like_count, 0) AS like_count,
+                       v.uploader_name, v.description
+                FROM nova_videos v
+                LEFT JOIN nova_video_stats s ON s.video_id = v.id
+                WHERE v.id = %s
+                LIMIT 1
+            """, (video_id,))
+            row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="영상을 찾을 수 없습니다.")
+        v = dict(row)
+        v["created_at"] = v["created_at"].isoformat() if v.get("created_at") else None
+        v["url"] = f"{base}/api/videos/{v['id']}/stream"
+        return v
+
     headers = config_headers()
-    async with httpx.AsyncClient(timeout=30) as client:
-        response = await client.get(
-            f"{SUPABASE_URL}/rest/v1/videos",
-            headers=headers,
-            params={"select": "id,title,storage_path,created_at,like_count,uploader_name,description", "id": f"eq.{video_id}", "limit": "1"},
-        )
-        if response.is_error:
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
             response = await client.get(
                 f"{SUPABASE_URL}/rest/v1/videos",
                 headers=headers,
-                params={"select": "id,title,storage_path", "id": f"eq.{video_id}", "limit": "1"},
+                params={"select": "id,title,storage_path,created_at,like_count,uploader_name,description", "id": f"eq.{video_id}", "limit": "1"},
             )
-    raise_upstream(response)
+            if response.is_error:
+                response = await client.get(
+                    f"{SUPABASE_URL}/rest/v1/videos",
+                    headers=headers,
+                    params={"select": "id,title,storage_path", "id": f"eq.{video_id}", "limit": "1"},
+                )
+        raise_upstream(response)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=503, detail="영상 저장소 서버에 연결할 수 없습니다.") from exc
     rows = response.json()
     if not rows:
         raise HTTPException(status_code=404, detail="영상을 찾을 수 없습니다.")
@@ -135,17 +209,46 @@ async def get_video(video_id: str):
     video["url"] = f"{SUPABASE_URL}/storage/v1/object/public/videos/{path}"
     video.setdefault("like_count", 0)
     video.setdefault("uploader_name", "NOVA Studio")
-    neon = get_neon_conn()
-    if neon:
-        try:
-            with neon, neon.cursor() as cur:
-                cur.execute("SELECT like_count FROM nova_video_stats WHERE video_id = %s", (video_id,))
-                stat = cur.fetchone()
-                if stat:
-                    video["like_count"] = int(stat["like_count"] or 0)
-        except Exception:
-            pass
     return video
+
+
+@app.get("/api/videos/{video_id}/stream")
+async def stream_video(video_id: str, request: Request):
+    neon = get_neon_conn()
+    if not neon:
+        raise HTTPException(status_code=404, detail="영상을 찾을 수 없습니다.")
+    with neon, neon.cursor() as cur:
+        cur.execute("SELECT content_type, video_data FROM nova_videos WHERE id = %s LIMIT 1", (video_id,))
+        row = cur.fetchone()
+    if not row or row.get("video_data") is None:
+        raise HTTPException(status_code=404, detail="영상을 찾을 수 없습니다.")
+    data = bytes(row["video_data"])
+    total = len(data)
+    content_type = row.get("content_type") or "video/mp4"
+    range_header = request.headers.get("range")
+    if range_header and range_header.startswith("bytes="):
+        parts = range_header[6:].split("-", 1)
+        start = int(parts[0]) if parts[0] else 0
+        end = int(parts[1]) if len(parts) > 1 and parts[1] else total - 1
+        end = min(end, total - 1)
+        if start > end or start >= total:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{total}"})
+        chunk = data[start : end + 1]
+        return Response(
+            content=chunk,
+            status_code=206,
+            media_type=content_type,
+            headers={
+                "Content-Range": f"bytes {start}-{end}/{total}",
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(len(chunk)),
+            },
+        )
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={"Accept-Ranges": "bytes", "Content-Length": str(total)},
+    )
 
 
 def verify_oneid_access_token(authorization: str | None) -> dict:
@@ -173,47 +276,71 @@ async def complete_oneid_login(
     oneid_user_id = str(oneid_user.get("id") or "")
     if not oneid_user_id:
         raise HTTPException(status_code=401, detail="ONEID 계정을 확인할 수 없습니다.")
-    headers = service_headers()
-    async with httpx.AsyncClient(timeout=15) as client:
-        mapping_response = await client.get(
-            f"{SUPABASE_URL}/rest/v1/oneid_links",
-            headers=headers,
-            params={"select": "legacy_supabase_user_id", "oneid_user_id": f"eq.{oneid_user_id}", "limit": "1"},
-        )
-        raise_upstream(mapping_response)
-        mappings = mapping_response.json()
-        if mappings:
-            return {"message": "ONEID 계정 연결 확인", "legacy_linked": bool(mappings[0].get("legacy_supabase_user_id"))}
-        if request.legacy_email and request.legacy_password:
-            legacy_response = await client.post(
-                f"{SUPABASE_URL}/auth/v1/token?grant_type=password",
-                headers={"apikey": SUPABASE_ANON_KEY, "Content-Type": "application/json"},
-                json={"email": request.legacy_email.strip(), "password": request.legacy_password},
+
+    neon = get_neon_conn()
+    if neon:
+        with neon, neon.cursor() as cur:
+            cur.execute(
+                "SELECT legacy_supabase_user_id FROM nova_oneid_links WHERE oneid_user_id = %s LIMIT 1",
+                (oneid_user_id,),
             )
-            if legacy_response.is_error:
-                raise HTTPException(status_code=401, detail="기존 NOVA 이메일 또는 비밀번호가 올바르지 않습니다.")
-            legacy_user_id = legacy_response.json().get("user", {}).get("id")
-            if not legacy_user_id:
-                raise HTTPException(status_code=401, detail="기존 NOVA 계정을 확인할 수 없습니다.")
+            row = cur.fetchone()
+            if row:
+                return {"message": "ONEID 계정 연결 확인", "legacy_linked": bool(row.get("legacy_supabase_user_id"))}
+            cur.execute(
+                "INSERT INTO nova_oneid_links (oneid_user_id, legacy_supabase_user_id) VALUES (%s, NULL) ON CONFLICT DO NOTHING",
+                (oneid_user_id,),
+            )
+            neon.commit()
+        return {"message": "새 NOVA 계정으로 시작합니다.", "legacy_linked": False}
+
+    if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
+        return {"message": "ONEID 로그인 완료", "legacy_linked": False}
+
+    headers = service_headers()
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            mapping_response = await client.get(
+                f"{SUPABASE_URL}/rest/v1/oneid_links",
+                headers=headers,
+                params={"select": "legacy_supabase_user_id", "oneid_user_id": f"eq.{oneid_user_id}", "limit": "1"},
+            )
+            raise_upstream(mapping_response)
+            mappings = mapping_response.json()
+            if mappings:
+                return {"message": "ONEID 계정 연결 확인", "legacy_linked": bool(mappings[0].get("legacy_supabase_user_id"))}
+            if request.legacy_email and request.legacy_password:
+                legacy_response = await client.post(
+                    f"{SUPABASE_URL}/auth/v1/token?grant_type=password",
+                    headers={"apikey": SUPABASE_ANON_KEY, "Content-Type": "application/json"},
+                    json={"email": request.legacy_email.strip(), "password": request.legacy_password},
+                )
+                if legacy_response.is_error:
+                    raise HTTPException(status_code=401, detail="기존 NOVA 이메일 또는 비밀번호가 올바르지 않습니다.")
+                legacy_user_id = legacy_response.json().get("user", {}).get("id")
+                if not legacy_user_id:
+                    raise HTTPException(status_code=401, detail="기존 NOVA 계정을 확인할 수 없습니다.")
+                link_response = await client.post(
+                    f"{SUPABASE_URL}/rest/v1/oneid_links",
+                    headers={**headers, "Content-Type": "application/json", "Prefer": "return=minimal"},
+                    json={"oneid_user_id": oneid_user_id, "legacy_supabase_user_id": legacy_user_id},
+                )
+                if link_response.status_code == 409:
+                    raise HTTPException(status_code=409, detail="해당 NOVA 계정은 이미 다른 ONEID 계정에 연결되어 있습니다.")
+                raise_upstream(link_response)
+                return {"message": "기존 NOVA 계정을 ONEID에 연결했습니다.", "legacy_linked": True}
+
             link_response = await client.post(
                 f"{SUPABASE_URL}/rest/v1/oneid_links",
                 headers={**headers, "Content-Type": "application/json", "Prefer": "return=minimal"},
-                json={"oneid_user_id": oneid_user_id, "legacy_supabase_user_id": legacy_user_id},
+                json={"oneid_user_id": oneid_user_id, "legacy_supabase_user_id": None},
             )
-            if link_response.status_code == 409:
-                raise HTTPException(status_code=409, detail="해당 NOVA 계정은 이미 다른 ONEID 계정에 연결되어 있습니다.")
-            raise_upstream(link_response)
-            return {"message": "기존 NOVA 계정을 ONEID에 연결했습니다.", "legacy_linked": True}
+            if link_response.status_code != 409:
+                raise_upstream(link_response)
+            return {"message": "새 NOVA 계정으로 시작합니다.", "legacy_linked": False}
+    except httpx.HTTPError:
+        return {"message": "ONEID 로그인 완료", "legacy_linked": False}
 
-        # 원클릭 자동 연동 (새 NOVA 계정 매핑 생성)
-        link_response = await client.post(
-            f"{SUPABASE_URL}/rest/v1/oneid_links",
-            headers={**headers, "Content-Type": "application/json", "Prefer": "return=minimal"},
-            json={"oneid_user_id": oneid_user_id, "legacy_supabase_user_id": None},
-        )
-        if link_response.status_code != 409:
-            raise_upstream(link_response)
-        return {"message": "새 NOVA 계정으로 시작합니다.", "legacy_linked": False}
 
 def service_headers() -> dict[str, str]:
     if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
@@ -238,10 +365,28 @@ async def upload_video(
     extension = os.path.splitext(filename)[1].lower()
     if extension not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail="지원하지 않는 영상 형식입니다.")
+    contents = await file.read()
+
+    neon = get_neon_conn()
+    if neon:
+        video_id = str(uuid4())
+        uploader_name = str(oneid_user.get("nickname") or oneid_user.get("username") or "NOVA Studio").strip() or "NOVA Studio"
+        storage_path = f"{user_id}/{video_id}{extension}"
+        content_type = file.content_type or "video/mp4"
+        with neon, neon.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO nova_videos (id, title, storage_path, user_id, uploader_name, content_type, video_data)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                """,
+                (video_id, title, storage_path, user_id, uploader_name, content_type, psycopg.Binary(contents)),
+            )
+            neon.commit()
+        return {"message": "영상 업로드 성공", "title": title, "id": video_id}
+
     headers = service_headers()
     storage_path = f"{user_id}/{uuid4()}{extension}"
     encoded_path = quote(storage_path, safe="/")
-    contents = await file.read()
     async with httpx.AsyncClient(timeout=60) as client:
         mapping_response = await client.get(
             f"{SUPABASE_URL}/rest/v1/oneid_links",
@@ -280,6 +425,16 @@ async def delete_video(
     is_admin = bool(oneid_user.get("is_admin") or oneid_user.get("role") == "admin")
     if not is_admin:
         raise HTTPException(status_code=403, detail="관리자만 영상을 삭제할 수 있습니다.")
+
+    neon = get_neon_conn()
+    if neon:
+        with neon, neon.cursor() as cur:
+            cur.execute("DELETE FROM nova_videos WHERE id = %s RETURNING id", (video_id,))
+            deleted = cur.fetchone()
+            neon.commit()
+        if not deleted:
+            raise HTTPException(status_code=404, detail="영상을 찾을 수 없습니다.")
+        return {"message": "영상이 삭제되었습니다.", "video_id": video_id}
 
     headers = service_headers()
     async with httpx.AsyncClient(timeout=30) as client:

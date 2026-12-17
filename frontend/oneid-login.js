@@ -35,7 +35,7 @@ async function finishSiteLogin(choice) {
     const response = await fetch(`${API_BASE_URL}/api/auth/oneid/complete`, {
         method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(choice),
     });
-    const result = await response.json();
+    const result = await response.json().catch(() => ({}));
     if (response.status === 409 && result.detail === "ONEID_ACCOUNT_CHOICE_REQUIRED") {
         migrationPanel.hidden = false;
         message.textContent = "기존 계정을 연결하거나 새 NOVA 계정으로 시작하세요.";
@@ -62,7 +62,7 @@ async function completeLogin() {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ client_id: ONEID_CLIENT_ID, redirect_uri: new URL("login.html", location.href).href, code, code_verifier: verifier }),
     });
-    const session = await response.json();
+    const session = await response.json().catch(() => ({}));
     if (!response.ok || !session.access_token) throw new Error(session.detail || "ONEID 로그인을 완료하지 못했습니다.");
     sessionStorage.setItem(ONEID_TOKEN_KEY, session.access_token);
     localStorage.setItem(ONEID_TOKEN_KEY, session.access_token);
