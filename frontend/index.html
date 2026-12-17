@@ -7,16 +7,26 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=20261217purple" />
+  <link rel="stylesheet" href="style.css?v=20261217purple2" />
 </head>
 <body>
   <header class="navbar yt-header">
     <div class="yt-left">
       <button type="button" class="icon-btn" id="menuToggleBtn" aria-label="메뉴 열기">☰</button>
-      <a href="index.html" class="logo yt-logo">
-        <span class="yt-play-badge">▶</span>
-        <span>NOVA</span>
-        <sup>KR</sup>
+      <a href="index.html" class="logo nova-logo">
+        <svg class="nova-logo-icon" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="novaGrad" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#c084fc" />
+              <stop offset="55%" stop-color="#8b5cf6" />
+              <stop offset="100%" stop-color="#5b21b6" />
+            </linearGradient>
+          </defs>
+          <path d="M16 1.5L19.9 12.1L30.5 16L19.9 19.9L16 30.5L12.1 19.9L1.5 16L12.1 12.1L16 1.5Z" fill="url(#novaGrad)" />
+          <circle cx="16" cy="16" r="3.4" fill="#0b0812" />
+          <circle cx="16" cy="16" r="1.5" fill="#f3e8ff" />
+        </svg>
+        <span class="nova-logo-text">NOVA</span>
       </a>
     </div>
 

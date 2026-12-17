@@ -5,7 +5,16 @@ export async function initAuthNav() {
     if (!navButtons) return;
 
     const token = sessionStorage.getItem(ONEID_TOKEN_KEY) || localStorage.getItem(ONEID_TOKEN_KEY);
-    if (!token) return;
+    if (!token) {
+        document.querySelectorAll('a[href="upload.html"], .yt-create-btn').forEach((el) => {
+            el.addEventListener("click", (e) => {
+                e.preventDefault();
+                sessionStorage.setItem("nova_login_return_to", "upload.html");
+                window.location.assign("login.html?returnTo=upload.html");
+            });
+        });
+        return;
+    }
 
     let user = null;
     try {

@@ -55,32 +55,29 @@ body {
 }
 .icon-btn:hover { background: var(--yt-surface-2); }
 
-.logo.yt-logo {
+.logo.yt-logo,
+.nova-logo {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 9px;
   text-decoration: none;
   color: #fff;
   font-size: 20px;
   font-weight: 900;
-  letter-spacing: -0.02em;
+  letter-spacing: 0.06em;
   margin: 0;
 }
-.yt-play-badge {
-  display: inline-grid;
-  place-items: center;
-  width: 30px;
-  height: 22px;
-  border-radius: 6px;
-  background: linear-gradient(135deg, #7c3aed, #a855f7);
-  color: #fff;
-  font-size: 11px;
-  box-shadow: 0 0 12px rgba(139, 92, 246, 0.5);
+.nova-logo-icon {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  filter: drop-shadow(0 0 8px rgba(168, 85, 247, 0.55));
 }
-.yt-logo sup {
-  font-size: 10px;
-  color: var(--yt-muted);
-  font-weight: 500;
+.nova-logo-text {
+  background: linear-gradient(135deg, #ffffff 30%, #d8b4fe 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 .search.yt-search {

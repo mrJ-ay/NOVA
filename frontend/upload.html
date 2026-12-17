@@ -4,35 +4,99 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>NOVA 업로드</title>
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=20261217purple2">
 </head>
 <body>
-<header class="navbar"><div class="logo">NOVA</div><div class="nav-buttons"><a href="index.html">홈</a><a href="login.html?returnTo=upload.html">ONEID 로그인</a></div></header>
+<header class="navbar yt-header">
+    <div class="yt-left">
+        <a href="index.html" class="logo nova-logo">
+            <svg class="nova-logo-icon" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+                <defs>
+                    <linearGradient id="novaGrad" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#c084fc" />
+                        <stop offset="55%" stop-color="#8b5cf6" />
+                        <stop offset="100%" stop-color="#5b21b6" />
+                    </linearGradient>
+                </defs>
+                <path d="M16 1.5L19.9 12.1L30.5 16L19.9 19.9L16 30.5L12.1 19.9L1.5 16L12.1 12.1L16 1.5Z" fill="url(#novaGrad)" />
+                <circle cx="16" cy="16" r="3.4" fill="#0b0812" />
+                <circle cx="16" cy="16" r="1.5" fill="#f3e8ff" />
+            </svg>
+            <span class="nova-logo-text">NOVA</span>
+        </a>
+    </div>
+    <div class="nav-buttons yt-right">
+        <a href="index.html">홈</a>
+        <a href="login.html?returnTo=upload.html">ONEID 로그인</a>
+    </div>
+</header>
 <main class="upload-container">
     <h1>영상 업로드</h1>
-    <input id="title" type="text" placeholder="영상 제목">
-    <input id="videoFile" type="file" accept="video/*">
-    <button id="uploadButton" type="button">업로드</button>
+    <p id="authGate" aria-live="polite">로그인 상태를 확인하는 중...</p>
+    <div id="uploadForm" hidden>
+        <input id="title" type="text" placeholder="영상 제목">
+        <input id="videoFile" type="file" accept="video/*">
+        <button id="uploadButton" type="button">업로드</button>
+    </div>
     <p id="message" aria-live="polite"></p>
 </main>
 <script type="module">
 import { API_BASE_URL } from "./api-config.js";
+import { ONEID_API_URL, ONEID_TOKEN_KEY } from "./oneid-config.js";
 import { initAuthNav } from "./auth-nav.js";
 
-initAuthNav();
+const authGate = document.getElementById("authGate");
+const uploadForm = document.getElementById("uploadForm");
 const titleInput = document.getElementById("title");
 const fileInput = document.getElementById("videoFile");
 const button = document.getElementById("uploadButton");
 const message = document.getElementById("message");
+
+function redirectToLogin() {
+    sessionStorage.setItem("nova_login_return_to", "upload.html");
+    authGate.textContent = "로그인이 필요합니다. 로그인 페이지로 이동합니다...";
+    location.replace("login.html?returnTo=upload.html");
+}
+
+async function ensureAuthenticated() {
+    const token = sessionStorage.getItem(ONEID_TOKEN_KEY) || localStorage.getItem(ONEID_TOKEN_KEY);
+    if (!token) {
+        redirectToLogin();
+        return null;
+    }
+    try {
+        const res = await fetch(`${ONEID_API_URL}/api/auth/me`, {
+            headers: { Authorization: `Bearer ${token}` }
+        });
+        if (!res.ok) {
+            sessionStorage.removeItem(ONEID_TOKEN_KEY);
+            localStorage.removeItem(ONEID_TOKEN_KEY);
+            redirectToLogin();
+            return null;
+        }
+        authGate.hidden = true;
+        uploadForm.hidden = false;
+        return token;
+    } catch {
+        redirectToLogin();
+        return null;
+    }
+}
+
+initAuthNav();
+const authPromise = ensureAuthenticated();
 button.addEventListener("click", uploadVideo);
 
 async function uploadVideo() {
+    const oneidToken = await authPromise;
+    if (!oneidToken) {
+        redirectToLogin();
+        return;
+    }
     const title = titleInput.value.trim();
     const file = fileInput.files[0];
     if (!title) { message.textContent = "영상 제목을 입력하세요."; return; }
     if (!file) { message.textContent = "영상을 선택하세요."; return; }
-    const oneidToken = sessionStorage.getItem("nova_oneid_access_token") || localStorage.getItem("nova_oneid_access_token");
-    if (!oneidToken) { sessionStorage.setItem("nova_login_return_to", "upload.html"); location.assign("login.html?returnTo=upload.html"); return; }
     button.disabled = true;
     message.textContent = "영상 업로드 중...";
     try {
@@ -45,6 +109,10 @@ async function uploadVideo() {
             body: form
         });
         const result = await response.json();
+        if (response.status === 401) {
+            redirectToLogin();
+            return;
+        }
         if (!response.ok) throw new Error(result.detail || "업로드에 실패했습니다.");
         message.textContent = "업로드가 완료됐습니다.";
         titleInput.value = "";
