@@ -6,6 +6,7 @@ import httpx
 import psycopg
 from psycopg.rows import dict_row
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -23,6 +24,7 @@ SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 ONEID_API_URL = os.environ.get("ONEID_API_URL", "https://oneid-ruddy.vercel.app").rstrip("/")
 ALLOWED_EXTENSIONS = {".mp4", ".webm", ".mov", ".mkv", ".avi"}
+VIDEO_CHUNK_SIZE = 1024 * 1024  # 1 MB per chunk to avoid OOM on Render free tier
 
 _neon_ready = False
 
@@ -49,8 +51,16 @@ def get_neon_conn():
                     description TEXT,
                     like_count INTEGER NOT NULL DEFAULT 0,
                     content_type TEXT NOT NULL DEFAULT 'video/mp4',
+                    file_size BIGINT NOT NULL DEFAULT 0,
                     video_data BYTEA,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                ALTER TABLE nova_videos ADD COLUMN IF NOT EXISTS file_size BIGINT NOT NULL DEFAULT 0;
+                CREATE TABLE IF NOT EXISTS nova_video_chunks (
+                    video_id TEXT NOT NULL,
+                    chunk_index INTEGER NOT NULL,
+                    data BYTEA NOT NULL,
+                    PRIMARY KEY (video_id, chunk_index)
                 );
                 CREATE TABLE IF NOT EXISTS nova_video_stats (
                     video_id TEXT PRIMARY KEY,
@@ -218,14 +228,63 @@ async def stream_video(video_id: str, request: Request):
     if not neon:
         raise HTTPException(status_code=404, detail="영상을 찾을 수 없습니다.")
     with neon, neon.cursor() as cur:
-        cur.execute("SELECT content_type, video_data FROM nova_videos WHERE id = %s LIMIT 1", (video_id,))
+        cur.execute("SELECT content_type, file_size, video_data FROM nova_videos WHERE id = %s LIMIT 1", (video_id,))
         row = cur.fetchone()
-    if not row or row.get("video_data") is None:
+    if not row:
+        raise HTTPException(status_code=404, detail="영상을 찾을 수 없습니다.")
+
+    content_type = row.get("content_type") or "video/mp4"
+    file_size = int(row.get("file_size") or 0)
+    range_header = request.headers.get("range")
+
+    if file_size > 0:
+        start = 0
+        end = file_size - 1
+        status_code = 200
+        if range_header and range_header.startswith("bytes="):
+            parts = range_header[6:].split("-", 1)
+            start = int(parts[0]) if parts[0] else 0
+            end = int(parts[1]) if len(parts) > 1 and parts[1] else min(start + 4 * VIDEO_CHUNK_SIZE - 1, file_size - 1)
+            end = min(end, file_size - 1)
+            if start > end or start >= file_size:
+                return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}"})
+            status_code = 206
+
+        first_chunk = start // VIDEO_CHUNK_SIZE
+        last_chunk = end // VIDEO_CHUNK_SIZE
+        content_length = end - start + 1
+
+        def chunk_iterator():
+            conn = get_neon_conn()
+            if not conn:
+                return
+            try:
+                with conn, conn.cursor() as cur:
+                    for idx in range(first_chunk, last_chunk + 1):
+                        cur.execute(
+                            "SELECT data FROM nova_video_chunks WHERE video_id = %s AND chunk_index = %s LIMIT 1",
+                            (video_id, idx),
+                        )
+                        c_row = cur.fetchone()
+                        if not c_row:
+                            break
+                        raw = bytes(c_row["data"])
+                        slice_start = max(0, start - idx * VIDEO_CHUNK_SIZE)
+                        slice_end = min(len(raw), end - idx * VIDEO_CHUNK_SIZE + 1)
+                        if slice_start < slice_end:
+                            yield raw[slice_start:slice_end]
+            finally:
+                conn.close()
+
+        headers = {"Accept-Ranges": "bytes", "Content-Length": str(content_length)}
+        if status_code == 206:
+            headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+        return StreamingResponse(chunk_iterator(), status_code=status_code, media_type=content_type, headers=headers)
+
+    if row.get("video_data") is None:
         raise HTTPException(status_code=404, detail="영상을 찾을 수 없습니다.")
     data = bytes(row["video_data"])
     total = len(data)
-    content_type = row.get("content_type") or "video/mp4"
-    range_header = request.headers.get("range")
     if range_header and range_header.startswith("bytes="):
         parts = range_header[6:].split("-", 1)
         start = int(parts[0]) if parts[0] else 0
@@ -365,25 +424,60 @@ async def upload_video(
     extension = os.path.splitext(filename)[1].lower()
     if extension not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail="지원하지 않는 영상 형식입니다.")
-    contents = await file.read()
-
     neon = get_neon_conn()
     if neon:
         video_id = str(uuid4())
         uploader_name = str(oneid_user.get("nickname") or oneid_user.get("username") or "NOVA Studio").strip() or "NOVA Studio"
         storage_path = f"{user_id}/{video_id}{extension}"
         content_type = file.content_type or "video/mp4"
-        with neon, neon.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO nova_videos (id, title, storage_path, user_id, uploader_name, content_type, video_data)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-                """,
-                (video_id, title, storage_path, user_id, uploader_name, content_type, psycopg.Binary(contents)),
-            )
-            neon.commit()
+        total_size = 0
+        chunk_index = 0
+        try:
+            with neon:
+                with neon.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO nova_videos (id, title, storage_path, user_id, uploader_name, content_type, file_size)
+                        VALUES (%s, %s, %s, %s, %s, %s, 0)
+                        """,
+                        (video_id, title, storage_path, user_id, uploader_name, content_type),
+                    )
+                neon.commit()
+                while True:
+                    chunk = await file.read(VIDEO_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    total_size += len(chunk)
+                    with neon.cursor() as cur:
+                        cur.execute(
+                            "INSERT INTO nova_video_chunks (video_id, chunk_index, data) VALUES (%s, %s, %s)",
+                            (video_id, chunk_index, psycopg.Binary(chunk)),
+                        )
+                    neon.commit()
+                    chunk_index += 1
+                if total_size == 0:
+                    with neon.cursor() as cur:
+                        cur.execute("DELETE FROM nova_videos WHERE id = %s", (video_id,))
+                    neon.commit()
+                    raise HTTPException(status_code=400, detail="빈 영상 파일입니다.")
+                with neon.cursor() as cur:
+                    cur.execute("UPDATE nova_videos SET file_size = %s WHERE id = %s", (total_size, video_id))
+                neon.commit()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            try:
+                with get_neon_conn() as c:
+                    with c.cursor() as cur:
+                        cur.execute("DELETE FROM nova_video_chunks WHERE video_id = %s", (video_id,))
+                        cur.execute("DELETE FROM nova_videos WHERE id = %s", (video_id,))
+                    c.commit()
+            except Exception:
+                pass
+            raise HTTPException(status_code=500, detail=f"영상 저장 중 오류가 발생했습니다: {exc}") from exc
         return {"message": "영상 업로드 성공", "title": title, "id": video_id}
 
+    contents = await file.read()
     headers = service_headers()
     storage_path = f"{user_id}/{uuid4()}{extension}"
     encoded_path = quote(storage_path, safe="/")
@@ -429,6 +523,7 @@ async def delete_video(
     neon = get_neon_conn()
     if neon:
         with neon, neon.cursor() as cur:
+            cur.execute("DELETE FROM nova_video_chunks WHERE video_id = %s", (video_id,))
             cur.execute("DELETE FROM nova_videos WHERE id = %s RETURNING id", (video_id,))
             deleted = cur.fetchone()
             neon.commit()
