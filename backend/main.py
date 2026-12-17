@@ -57,13 +57,21 @@ async def list_videos():
         response = await client.get(
             f"{SUPABASE_URL}/rest/v1/videos",
             headers=headers,
-            params={"select": "id,title,storage_path,created_at", "order": "created_at.desc"},
+            params={"select": "id,title,storage_path,created_at,like_count,uploader_name,description", "order": "created_at.desc"},
         )
+        if response.is_error:
+            response = await client.get(
+                f"{SUPABASE_URL}/rest/v1/videos",
+                headers=headers,
+                params={"select": "id,title,storage_path,created_at", "order": "created_at.desc"},
+            )
     raise_upstream(response)
     videos = response.json()
     for video in videos:
         path = quote(video["storage_path"], safe="/")
         video["url"] = f"{SUPABASE_URL}/storage/v1/object/public/videos/{path}"
+        video.setdefault("like_count", 0)
+        video.setdefault("uploader_name", "NOVA Studio")
     return videos
 
 
@@ -74,8 +82,14 @@ async def get_video(video_id: str):
         response = await client.get(
             f"{SUPABASE_URL}/rest/v1/videos",
             headers=headers,
-            params={"select": "id,title,storage_path", "id": f"eq.{video_id}", "limit": "1"},
+            params={"select": "id,title,storage_path,created_at,like_count,uploader_name,description", "id": f"eq.{video_id}", "limit": "1"},
         )
+        if response.is_error:
+            response = await client.get(
+                f"{SUPABASE_URL}/rest/v1/videos",
+                headers=headers,
+                params={"select": "id,title,storage_path", "id": f"eq.{video_id}", "limit": "1"},
+            )
     raise_upstream(response)
     rows = response.json()
     if not rows:
@@ -83,6 +97,8 @@ async def get_video(video_id: str):
     video = rows[0]
     path = quote(video["storage_path"], safe="/")
     video["url"] = f"{SUPABASE_URL}/storage/v1/object/public/videos/{path}"
+    video.setdefault("like_count", 0)
+    video.setdefault("uploader_name", "NOVA Studio")
     return video
 
 
@@ -247,3 +263,86 @@ async def delete_video(
         raise_upstream(delete_response)
 
     return {"message": "영상이 삭제되었습니다.", "video_id": video_id}
+
+
+class CommentInput(BaseModel):
+    content: str
+    nickname: str | None = None
+
+
+class LikeInput(BaseModel):
+    delta: int = 1
+
+
+@app.get("/api/videos/{video_id}/comments")
+async def list_comments(video_id: str):
+    headers = service_headers()
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.get(
+            f"{SUPABASE_URL}/rest/v1/nova_comments",
+            headers=headers,
+            params={
+                "select": "id,video_id,nickname,content,created_at",
+                "video_id": f"eq.{video_id}",
+                "order": "created_at.desc",
+                "limit": "100",
+            },
+        )
+    raise_upstream(response)
+    return response.json()
+
+
+@app.post("/api/videos/{video_id}/comments")
+async def create_comment(
+    video_id: str,
+    payload: CommentInput,
+    authorization: str | None = Header(default=None),
+):
+    content = payload.content.strip()
+    if not content or len(content) > 1000:
+        raise HTTPException(status_code=400, detail="댓글은 1~1000자로 입력하세요.")
+
+    nickname = (payload.nickname or "").strip() or "아뜰리에 시청자"
+    if authorization and authorization.lower().startswith("bearer "):
+        try:
+            oneid_user = verify_oneid_access_token(authorization)
+            nickname = oneid_user.get("nickname") or oneid_user.get("username") or nickname
+        except HTTPException:
+            pass
+
+    headers = service_headers()
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.post(
+            f"{SUPABASE_URL}/rest/v1/nova_comments",
+            headers={**headers, "Content-Type": "application/json", "Prefer": "return=representation"},
+            json={"video_id": video_id, "nickname": nickname[:40], "content": content},
+        )
+    raise_upstream(response)
+    rows = response.json()
+    return rows[0] if rows else {"video_id": video_id, "nickname": nickname, "content": content}
+
+
+@app.post("/api/videos/{video_id}/like")
+async def toggle_video_like(video_id: str, payload: LikeInput):
+    headers = service_headers()
+    delta = 1 if payload.delta >= 0 else -1
+    async with httpx.AsyncClient(timeout=20) as client:
+        get_res = await client.get(
+            f"{SUPABASE_URL}/rest/v1/videos",
+            headers=headers,
+            params={"select": "id,like_count", "id": f"eq.{video_id}", "limit": "1"},
+        )
+        raise_upstream(get_res)
+        rows = get_res.json()
+        if not rows:
+            raise HTTPException(status_code=404, detail="영상을 찾을 수 없습니다.")
+        current_count = int(rows[0].get("like_count") or 0)
+        new_count = max(0, current_count + delta)
+        patch_res = await client.patch(
+            f"{SUPABASE_URL}/rest/v1/videos",
+            headers={**headers, "Content-Type": "application/json", "Prefer": "return=representation"},
+            params={"id": f"eq.{video_id}"},
+            json={"like_count": new_count},
+        )
+        raise_upstream(patch_res)
+    return {"video_id": video_id, "like_count": new_count}

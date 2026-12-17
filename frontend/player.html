@@ -109,9 +109,14 @@
     const LIKES_KEY = "nova_liked_videos_v1";
     const HISTORY_KEY = "nova_watch_history_v1";
     const SUB_KEY = "nova_subscribed_v1";
-    const COMMENTS_KEY = `nova_comments_${videoId || "none"}`;
 
     let nextVideoId = null;
+    let currentLikeCount = 0;
+
+    function getAuthHeaders() {
+      const token = localStorage.getItem("nova_oneid_token") || localStorage.getItem("oneid_token");
+      return token ? { Authorization: `Bearer ${token}` } : {};
+    }
 
     function recordHistory(id) {
       if (!id) return;
@@ -126,21 +131,36 @@
       if (!videoId) return;
       let map = {};
       try { map = JSON.parse(localStorage.getItem(LIKES_KEY) || "{}"); } catch {}
-      const entry = map[videoId] || { liked: false, count: 12 };
+      const entry = map[videoId] || { liked: false };
       likeBtn.classList.toggle("active", Boolean(entry.liked));
-      likeCountEl.textContent = String(entry.count);
+      likeCountEl.textContent = String(currentLikeCount);
     }
 
-    likeBtn.addEventListener("click", () => {
+    likeBtn.addEventListener("click", async () => {
       if (!videoId) return;
       let map = {};
       try { map = JSON.parse(localStorage.getItem(LIKES_KEY) || "{}"); } catch {}
-      const cur = map[videoId] || { liked: false, count: 12 };
-      cur.liked = !cur.liked;
-      cur.count = Math.max(0, cur.count + (cur.liked ? 1 : -1));
+      const cur = map[videoId] || { liked: false };
+      const nextLiked = !cur.liked;
+      const delta = nextLiked ? 1 : -1;
+      cur.liked = nextLiked;
       map[videoId] = cur;
       localStorage.setItem(LIKES_KEY, JSON.stringify(map));
+      currentLikeCount = Math.max(0, currentLikeCount + delta);
       renderLikeState();
+
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/videos/${encodeURIComponent(videoId)}/like`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+          body: JSON.stringify({ delta }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          currentLikeCount = Number(data.like_count ?? currentLikeCount);
+          renderLikeState();
+        }
+      } catch {}
     });
 
     function renderSubState() {
@@ -164,12 +184,7 @@
       } catch {}
     });
 
-    function getComments() {
-      try { return JSON.parse(localStorage.getItem(COMMENTS_KEY) || "[]"); } catch { return []; }
-    }
-
-    function renderComments() {
-      const list = getComments();
+    function renderCommentsList(list) {
       commentsTitle.textContent = `댓글 ${list.length}개`;
       commentsList.replaceChildren();
       list.forEach((c) => {
@@ -177,35 +192,56 @@
         row.className = "comment-row";
         const av = document.createElement("div");
         av.className = "yt-avatar sm";
-        av.textContent = (c.author || "시").charAt(0).toUpperCase();
+        const nick = c.nickname || c.author || "시청자";
+        av.textContent = nick.charAt(0).toUpperCase();
         const body = document.createElement("div");
         const head = document.createElement("div");
         head.className = "comment-head";
         head.innerHTML = `<strong></strong><span></span>`;
-        head.querySelector("strong").textContent = c.author;
-        head.querySelector("span").textContent = c.at;
+        head.querySelector("strong").textContent = nick;
+        head.querySelector("span").textContent = c.created_at ? new Date(c.created_at).toLocaleString("ko-KR") : (c.at || "방금 전");
         const txt = document.createElement("p");
-        txt.textContent = c.text;
+        txt.textContent = c.content || c.text || "";
         body.append(head, txt);
         row.append(av, body);
         commentsList.appendChild(row);
       });
     }
 
-    commentForm.addEventListener("submit", (e) => {
+    async function loadComments() {
+      if (!videoId) return;
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/videos/${encodeURIComponent(videoId)}/comments`);
+        if (!res.ok) return;
+        const rows = await res.json();
+        if (Array.isArray(rows)) renderCommentsList(rows);
+      } catch {}
+    }
+
+    commentForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const text = commentInput.value.trim();
-      if (!text) return;
+      if (!text || !videoId) return;
       let author = "아뜰리에 시청자";
       try {
         const u = JSON.parse(localStorage.getItem("nova_oneid_user") || localStorage.getItem("oneid_user") || "null");
         if (u?.nickname) author = u.nickname;
       } catch {}
-      const list = getComments();
-      list.unshift({ author, text, at: "방금 전" });
-      localStorage.setItem(COMMENTS_KEY, JSON.stringify(list));
-      commentInput.value = "";
-      renderComments();
+      const submitBtn = commentForm.querySelector("button[type=submit]");
+      submitBtn.disabled = true;
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/videos/${encodeURIComponent(videoId)}/comments`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+          body: JSON.stringify({ content: text, nickname: author }),
+        });
+        if (res.ok) {
+          commentInput.value = "";
+          await loadComments();
+        }
+      } finally {
+        submitBtn.disabled = false;
+      }
     });
 
     watchSearchForm.addEventListener("submit", (e) => {
@@ -266,7 +302,9 @@
         document.title = `${video.title} - NOVA`;
         titleEl.textContent = video.title;
         channelAvatarEl.textContent = (video.title || "N").trim().charAt(0).toUpperCase();
-        videoInfoEl.textContent = `NOVA Studio · ID ${video.id}`;
+        videoInfoEl.textContent = `${video.uploader_name || "NOVA Studio"} · ID ${video.id}`;
+        currentLikeCount = Number(video.like_count || 0);
+        renderLikeState();
         player.src = video.url;
         recordHistory(video.id);
       } catch (error) {
@@ -277,7 +315,7 @@
 
     renderLikeState();
     renderSubState();
-    renderComments();
+    loadComments();
     loadVideo();
     loadUpNext();
   </script>
