@@ -1,28 +1,39 @@
 <!DOCTYPE html>
 <html lang="ko">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>NOVA ONEID 로그인</title>
-    <link rel="stylesheet" href="style.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NOVA · ONEID 로그인</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css?v=20261217purple" />
 </head>
-<body>
-<div class="login-container">
-    <h1>NOVA</h1>
-    <h2>ONEID 공통 로그인</h2>
-    <p>NOVA와 연결된 ONEID 계정으로 로그인하세요.</p>
-    <button id="loginButton" type="button">ONEID로 로그인</button>
-    <section id="migrationPanel" hidden>
-        <hr><h3>기존 NOVA 계정 연결</h3>
-        <p>기존 영상을 이어 관리하려면 예전 이메일과 비밀번호를 한 번 입력하세요.</p>
-        <input id="legacyEmail" type="email" placeholder="기존 이메일" autocomplete="username">
-        <input id="legacyPassword" type="password" placeholder="기존 비밀번호" autocomplete="current-password">
-        <button id="linkLegacyButton" type="button">기존 계정 연결</button>
-        <button id="createNewButton" type="button">새 NOVA 계정으로 시작</button>
+<body class="login-page">
+  <div class="login-container">
+    <a href="index.html" class="login-brand">
+      <span class="yt-play-badge">▶</span>
+      <span>NOVA</span>
+    </a>
+    <h1>ONEID 통합 로그인</h1>
+    <p class="login-sub">NOVA와 연결된 아뜰리에 ONEID 계정으로 로그인하고 영상 업로드·좋아요·댓글을 이용하세요.</p>
+
+    <button id="loginButton" type="button" class="login-primary-btn">ONEID로 계속하기 →</button>
+
+    <section id="migrationPanel" class="migration-panel" hidden>
+      <h3>기존 NOVA 계정 연결</h3>
+      <p>기존 영상을 이어 관리하려면 예전 이메일과 비밀번호를 한 번 입력하세요.</p>
+      <input id="legacyEmail" type="email" placeholder="기존 이메일" autocomplete="username" />
+      <input id="legacyPassword" type="password" placeholder="기존 비밀번호" autocomplete="current-password" />
+      <div class="migration-actions">
+        <button id="linkLegacyButton" type="button" class="login-primary-btn">기존 계정 연결</button>
+        <button id="createNewButton" type="button" class="login-secondary-btn">새 NOVA 계정으로 시작</button>
+      </div>
     </section>
-    <p id="message" aria-live="polite"></p>
-    <a href="index.html">홈으로</a>
-</div>
-<script type="module" src="oneid-login.js"></script>
+
+    <p id="message" class="login-msg" aria-live="polite"></p>
+    <a href="index.html" class="login-back-link">← NOVA 홈으로 돌아가기</a>
+  </div>
+  <script type="module" src="oneid-login.js"></script>
 </body>
 </html>
