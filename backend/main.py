@@ -238,20 +238,38 @@ async def stream_video(video_id: str, request: Request):
     range_header = request.headers.get("range")
 
     if file_size > 0:
+        with neon, neon.cursor() as cur:
+            cur.execute(
+                "SELECT chunk_index, octet_length(data) AS chunk_len FROM nova_video_chunks WHERE video_id = %s ORDER BY chunk_index",
+                (video_id,),
+            )
+            chunk_rows = cur.fetchall()
+        if not chunk_rows:
+            raise HTTPException(status_code=404, detail="영상 데이터를 찾을 수 없습니다.")
+
+        ranges = []
+        offset = 0
+        for cr in chunk_rows:
+            clen = int(cr["chunk_len"])
+            ranges.append((int(cr["chunk_index"]), offset, offset + clen - 1))
+            offset += clen
+        actual_total = offset
+        if actual_total <= 0:
+            raise HTTPException(status_code=404, detail="영상 데이터를 찾을 수 없습니다.")
+
         start = 0
-        end = file_size - 1
+        end = actual_total - 1
         status_code = 200
         if range_header and range_header.startswith("bytes="):
             parts = range_header[6:].split("-", 1)
             start = int(parts[0]) if parts[0] else 0
-            end = int(parts[1]) if len(parts) > 1 and parts[1] else min(start + 4 * VIDEO_CHUNK_SIZE - 1, file_size - 1)
-            end = min(end, file_size - 1)
-            if start > end or start >= file_size:
-                return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}"})
+            end = int(parts[1]) if len(parts) > 1 and parts[1] else min(start + 4 * 1024 * 1024 - 1, actual_total - 1)
+            end = min(end, actual_total - 1)
+            if start > end or start >= actual_total:
+                return Response(status_code=416, headers={"Content-Range": f"bytes */{actual_total}"})
             status_code = 206
 
-        first_chunk = start // VIDEO_CHUNK_SIZE
-        last_chunk = end // VIDEO_CHUNK_SIZE
+        needed = [(idx, cs, ce) for (idx, cs, ce) in ranges if ce >= start and cs <= end]
         content_length = end - start + 1
 
         def chunk_iterator():
@@ -260,7 +278,7 @@ async def stream_video(video_id: str, request: Request):
                 return
             try:
                 with conn, conn.cursor() as cur:
-                    for idx in range(first_chunk, last_chunk + 1):
+                    for idx, cs, _ce in needed:
                         cur.execute(
                             "SELECT data FROM nova_video_chunks WHERE video_id = %s AND chunk_index = %s LIMIT 1",
                             (video_id, idx),
@@ -269,8 +287,8 @@ async def stream_video(video_id: str, request: Request):
                         if not c_row:
                             break
                         raw = bytes(c_row["data"])
-                        slice_start = max(0, start - idx * VIDEO_CHUNK_SIZE)
-                        slice_end = min(len(raw), end - idx * VIDEO_CHUNK_SIZE + 1)
+                        slice_start = max(0, start - cs)
+                        slice_end = min(len(raw), end - cs + 1)
                         if slice_start < slice_end:
                             yield raw[slice_start:slice_end]
             finally:
@@ -278,7 +296,7 @@ async def stream_video(video_id: str, request: Request):
 
         headers = {"Accept-Ranges": "bytes", "Content-Length": str(content_length)}
         if status_code == 206:
-            headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+            headers["Content-Range"] = f"bytes {start}-{end}/{actual_total}"
         return StreamingResponse(chunk_iterator(), status_code=status_code, media_type=content_type, headers=headers)
 
     if row.get("video_data") is None:
