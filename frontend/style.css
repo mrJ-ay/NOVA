@@ -648,3 +648,18 @@ body.login-page {
   font-size: 13px;
 }
 .login-back-link:hover { color: #fff; }
+
+.verified-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #7c3aed, #a855f7);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 900;
+  vertical-align: middle;
+  box-shadow: 0 0 8px rgba(168, 85, 247, 0.55);
+}

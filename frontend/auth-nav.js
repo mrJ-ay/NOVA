@@ -44,13 +44,31 @@ export async function initAuthNav() {
 
         navButtons.innerHTML = `
             ${adminBtnHtml}
-            <span class="user-greeting" style="color: #4da6ff; font-weight: bold; display: inline-flex; align-items: center; margin-right: 4px;">
+            <span class="user-greeting" id="novaUserGreeting" style="color: #c084fc; font-weight: bold; display: inline-flex; align-items: center; margin-right: 4px;">
                 ${displayName} 님
             </span>
             ${linksHtml}
             <a href="https://oneid-helpdesk.onrender.com/?service=NOVA" target="_blank" rel="noopener">고객센터</a>
             <a href="#" id="novaLogoutBtn" style="color: #aaa; cursor: pointer;">로그아웃</a>
         `;
+
+        import("./api-config.js").then(async ({ API_BASE_URL }) => {
+            try {
+                const r = await fetch(`${API_BASE_URL}/api/channels/${encodeURIComponent(displayName)}`);
+                if (!r.ok) return;
+                const stats = await r.json();
+                if (stats.verified) {
+                    const g = document.getElementById("novaUserGreeting");
+                    if (g && !g.querySelector(".verified-badge")) {
+                        const b = document.createElement("span");
+                        b.className = "verified-badge";
+                        b.title = "팔로워 1,000명 이상 인증";
+                        b.textContent = "✔";
+                        g.insertBefore(b, g.lastChild);
+                    }
+                }
+            } catch {}
+        }).catch(() => {});
 
         const logoutBtn = document.getElementById("novaLogoutBtn");
         if (logoutBtn) {

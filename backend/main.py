@@ -274,6 +274,86 @@ class LikeInput(BaseModel):
     delta: int = 1
 
 
+async def _get_channel_stats(client: httpx.AsyncClient, channel_name: str, follower_id: str | None = None) -> dict:
+    headers = service_headers()
+    try:
+        cnt_res = await client.get(
+            f"{SUPABASE_URL}/rest/v1/nova_follows",
+            headers={**headers, "Prefer": "count=exact"},
+            params={"select": "follower_id", "target_name": f"eq.{channel_name}", "limit": "1"},
+        )
+        if cnt_res.is_error:
+            return {"channel_name": channel_name, "follower_count": 0, "following": False, "verified": False}
+        cr = cnt_res.headers.get("content-range", "")
+        total = int(cr.split("/")[-1]) if "/" in cr and cr.split("/")[-1].isdigit() else len(cnt_res.json())
+
+        following = False
+        if follower_id:
+            chk = await client.get(
+                f"{SUPABASE_URL}/rest/v1/nova_follows",
+                headers=headers,
+                params={"select": "follower_id", "target_name": f"eq.{channel_name}", "follower_id": f"eq.{follower_id}", "limit": "1"},
+            )
+            if not chk.is_error and chk.json():
+                following = True
+
+        return {
+            "channel_name": channel_name,
+            "follower_count": total,
+            "following": following,
+            "verified": total >= 1000,
+        }
+    except Exception:
+        return {"channel_name": channel_name, "follower_count": 0, "following": False, "verified": False}
+
+
+@app.get("/api/channels/{channel_name}")
+async def get_channel(channel_name: str, authorization: str | None = Header(default=None)):
+    follower_id = None
+    if authorization and authorization.lower().startswith("bearer "):
+        try:
+            u = verify_oneid_access_token(authorization)
+            follower_id = str(u.get("id") or "") or None
+        except HTTPException:
+            pass
+    async with httpx.AsyncClient(timeout=20) as client:
+        return await _get_channel_stats(client, channel_name, follower_id)
+
+
+@app.post("/api/channels/{channel_name}/follow")
+async def toggle_follow(channel_name: str, authorization: str | None = Header(default=None)):
+    oneid_user = verify_oneid_access_token(authorization)
+    follower_id = str(oneid_user.get("id") or "")
+    if not follower_id:
+        raise HTTPException(status_code=401, detail="ONEID 로그인 후 팔로우할 수 있습니다.")
+
+    headers = service_headers()
+    async with httpx.AsyncClient(timeout=20) as client:
+        chk = await client.get(
+            f"{SUPABASE_URL}/rest/v1/nova_follows",
+            headers=headers,
+            params={"select": "follower_id", "target_name": f"eq.{channel_name}", "follower_id": f"eq.{follower_id}", "limit": "1"},
+        )
+        raise_upstream(chk)
+        if chk.json():
+            del_res = await client.delete(
+                f"{SUPABASE_URL}/rest/v1/nova_follows",
+                headers=headers,
+                params={"target_name": f"eq.{channel_name}", "follower_id": f"eq.{follower_id}"},
+            )
+            raise_upstream(del_res)
+        else:
+            ins_res = await client.post(
+                f"{SUPABASE_URL}/rest/v1/nova_follows",
+                headers={**headers, "Content-Type": "application/json", "Prefer": "return=minimal"},
+                json={"target_name": channel_name, "follower_id": follower_id},
+            )
+            if ins_res.status_code != 409:
+                raise_upstream(ins_res)
+
+        return await _get_channel_stats(client, channel_name, follower_id)
+
+
 @app.get("/api/videos/{video_id}/comments")
 async def list_comments(video_id: str):
     headers = service_headers()
@@ -288,8 +368,16 @@ async def list_comments(video_id: str):
                 "limit": "100",
             },
         )
-    raise_upstream(response)
-    return response.json()
+        raise_upstream(response)
+        rows = response.json()
+        unique_nicks = {r.get("nickname") for r in rows if r.get("nickname")}
+        verified_map = {}
+        for nick in unique_nicks:
+            stats = await _get_channel_stats(client, nick)
+            verified_map[nick] = stats["verified"]
+        for r in rows:
+            r["verified"] = verified_map.get(r.get("nickname"), False)
+    return rows
 
 
 @app.post("/api/videos/{video_id}/comments")

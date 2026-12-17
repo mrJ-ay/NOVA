@@ -73,3 +73,14 @@ for each row execute function public.nova_update_video_like_count();
 
 update public.videos v
 set like_count = (select count(*) from public.nova_video_likes l where l.video_id = v.id);
+
+create table if not exists public.nova_follows (
+    target_name text not null,
+    follower_id text not null,
+    created_at timestamptz not null default now(),
+    primary key (target_name, follower_id)
+);
+
+alter table public.nova_follows enable row level security;
+revoke all on public.nova_follows from anon, authenticated;
+grant all on public.nova_follows to service_role;

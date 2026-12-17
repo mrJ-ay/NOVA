@@ -112,9 +112,10 @@
 
     let nextVideoId = null;
     let currentLikeCount = 0;
+    let currentChannelName = "NOVA Studio";
 
     function getAuthHeaders() {
-      const token = localStorage.getItem("nova_oneid_token") || localStorage.getItem("oneid_token");
+      const token = sessionStorage.getItem("oneid_access_token") || localStorage.getItem("oneid_access_token") || localStorage.getItem("nova_oneid_token") || localStorage.getItem("oneid_token");
       return token ? { Authorization: `Bearer ${token}` } : {};
     }
 
@@ -163,17 +164,56 @@
       } catch {}
     });
 
-    function renderSubState() {
-      const subbed = localStorage.getItem(SUB_KEY) === "1";
-      subBtn.classList.toggle("subscribed", subbed);
-      subBtn.textContent = subbed ? "구독중" : "구독";
-      subCountText.textContent = subbed ? "구독자 1.2만명 · 알림 설정" : "구독자 1.2만명";
+    function renderChannelStats(stats) {
+      const nameEl = document.querySelector(".watch-channel-name");
+      if (nameEl) {
+        nameEl.textContent = currentChannelName;
+        if (stats.verified) {
+          const badge = document.createElement("span");
+          badge.className = "verified-badge";
+          badge.title = "팔로워 1,000명 이상 인증";
+          badge.textContent = "✔";
+          nameEl.appendChild(badge);
+        }
+      }
+      const following = Boolean(stats.following);
+      subBtn.classList.toggle("subscribed", following);
+      subBtn.textContent = following ? "팔로잉" : "팔로우";
+      subCountText.textContent = `팔로워 ${Number(stats.follower_count || 0).toLocaleString()}명`;
     }
 
-    subBtn.addEventListener("click", () => {
-      const next = localStorage.getItem(SUB_KEY) !== "1";
-      localStorage.setItem(SUB_KEY, next ? "1" : "0");
-      renderSubState();
+    async function loadChannelStats() {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/channels/${encodeURIComponent(currentChannelName)}`, {
+          headers: { ...getAuthHeaders() },
+        });
+        if (!res.ok) return;
+        const stats = await res.json();
+        renderChannelStats(stats);
+      } catch {}
+    }
+
+    subBtn.addEventListener("click", async () => {
+      const authHeaders = getAuthHeaders();
+      if (!authHeaders.Authorization) {
+        alert("ONEID 로그인 후 팔로우할 수 있습니다.");
+        location.href = "login.html";
+        return;
+      }
+      subBtn.disabled = true;
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/channels/${encodeURIComponent(currentChannelName)}/follow`, {
+          method: "POST",
+          headers: { ...authHeaders },
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "팔로우 처리 실패");
+        renderChannelStats(data);
+      } catch (err) {
+        alert(err.message);
+      } finally {
+        subBtn.disabled = false;
+      }
     });
 
     shareBtn.addEventListener("click", async () => {
@@ -197,9 +237,18 @@
         const body = document.createElement("div");
         const head = document.createElement("div");
         head.className = "comment-head";
-        head.innerHTML = `<strong></strong><span></span>`;
-        head.querySelector("strong").textContent = nick;
-        head.querySelector("span").textContent = c.created_at ? new Date(c.created_at).toLocaleString("ko-KR") : (c.at || "방금 전");
+        const strong = document.createElement("strong");
+        strong.textContent = nick;
+        if (c.verified) {
+          const badge = document.createElement("span");
+          badge.className = "verified-badge";
+          badge.title = "팔로워 1,000명 이상 인증";
+          badge.textContent = "✔";
+          strong.appendChild(badge);
+        }
+        const timeSpan = document.createElement("span");
+        timeSpan.textContent = c.created_at ? new Date(c.created_at).toLocaleString("ko-KR") : (c.at || "방금 전");
+        head.append(strong, timeSpan);
         const txt = document.createElement("p");
         txt.textContent = c.content || c.text || "";
         body.append(head, txt);
@@ -301,10 +350,12 @@
         if (!response.ok) throw new Error(video.detail || "영상을 찾을 수 없습니다.");
         document.title = `${video.title} - NOVA`;
         titleEl.textContent = video.title;
-        channelAvatarEl.textContent = (video.title || "N").trim().charAt(0).toUpperCase();
-        videoInfoEl.textContent = `${video.uploader_name || "NOVA Studio"} · ID ${video.id}`;
+        currentChannelName = video.uploader_name || "NOVA Studio";
+        channelAvatarEl.textContent = (currentChannelName || "N").trim().charAt(0).toUpperCase();
+        videoInfoEl.textContent = `${currentChannelName} · ID ${video.id}`;
         currentLikeCount = Number(video.like_count || 0);
         renderLikeState();
+        loadChannelStats();
         player.src = video.url;
         recordHistory(video.id);
       } catch (error) {
@@ -314,7 +365,6 @@
     }
 
     renderLikeState();
-    renderSubState();
     loadComments();
     loadVideo();
     loadUpNext();
