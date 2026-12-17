@@ -174,6 +174,20 @@
       } catch {}
     });
 
+    function isOwnChannel() {
+      try {
+        const raw = sessionStorage.getItem("nova_user") || localStorage.getItem("nova_user");
+        if (!raw) return false;
+        const u = JSON.parse(raw);
+        const target = (currentChannelName || "").trim().toLowerCase();
+        const myNick = (u.nickname || "").trim().toLowerCase();
+        const myUser = (u.username || "").trim().toLowerCase();
+        return Boolean(target) && (target === myNick || target === myUser);
+      } catch {
+        return false;
+      }
+    }
+
     function renderChannelStats(stats) {
       const nameEl = document.querySelector(".watch-channel-name");
       if (nameEl) {
@@ -186,9 +200,16 @@
           nameEl.appendChild(badge);
         }
       }
-      const following = Boolean(stats.following);
-      subBtn.classList.toggle("subscribed", following);
-      subBtn.textContent = following ? "팔로잉" : "팔로우";
+      if (isOwnChannel()) {
+        subBtn.disabled = true;
+        subBtn.classList.remove("subscribed");
+        subBtn.textContent = "내 채널";
+      } else {
+        subBtn.disabled = false;
+        const following = Boolean(stats.following);
+        subBtn.classList.toggle("subscribed", following);
+        subBtn.textContent = following ? "팔로잉" : "팔로우";
+      }
       subCountText.textContent = `팔로워 ${Number(stats.follower_count || 0).toLocaleString()}명`;
     }
 
@@ -204,6 +225,7 @@
     }
 
     subBtn.addEventListener("click", async () => {
+      if (isOwnChannel()) return;
       const authHeaders = getAuthHeaders();
       if (!authHeaders.Authorization) {
         alert("ONEID 로그인 후 팔로우할 수 있습니다.");

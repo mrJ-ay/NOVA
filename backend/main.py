@@ -673,6 +673,12 @@ async def toggle_follow(channel_name: str, authorization: str | None = Header(de
     follower_id = str(oneid_user.get("id") or "")
     if not follower_id:
         raise HTTPException(status_code=401, detail="ONEID 로그인 후 팔로우할 수 있습니다.")
+    my_names = {
+        str(oneid_user.get("nickname") or "").strip().casefold(),
+        str(oneid_user.get("username") or "").strip().casefold(),
+    } - {""}
+    if channel_name.strip().casefold() in my_names:
+        raise HTTPException(status_code=400, detail="자기 자신은 팔로우할 수 없습니다.")
 
     neon = get_neon_conn()
     if neon:
