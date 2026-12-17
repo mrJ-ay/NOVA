@@ -4,9 +4,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>NOVA 업로드</title>
-    <link rel="stylesheet" href="style.css?v=20261217purple2">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css?v=20261217purple3">
 </head>
-<body>
+<body class="upload-page">
 <header class="navbar yt-header">
     <div class="yt-left">
         <a href="index.html" class="logo nova-logo">
@@ -30,15 +33,41 @@
         <a href="login.html?returnTo=upload.html">ONEID 로그인</a>
     </div>
 </header>
-<main class="upload-container">
-    <h1>영상 업로드</h1>
-    <p id="authGate" aria-live="polite">로그인 상태를 확인하는 중...</p>
-    <div id="uploadForm" hidden>
-        <input id="title" type="text" placeholder="영상 제목">
-        <input id="videoFile" type="file" accept="video/*">
-        <button id="uploadButton" type="button">업로드</button>
-    </div>
-    <p id="message" aria-live="polite"></p>
+<main class="upload-main">
+    <section class="upload-container">
+        <div class="upload-header">
+            <span class="upload-badge">NOVA STUDIO</span>
+            <h1>동영상 업로드</h1>
+            <p class="upload-sub">MP4, WebM, MOV, MKV, AVI 영상을 NOVA에 게시하세요.</p>
+        </div>
+        <p id="authGate" class="upload-auth-gate" aria-live="polite">로그인 상태를 확인하는 중...</p>
+        <div id="uploadForm" class="upload-form" hidden>
+            <div class="upload-field">
+                <label class="upload-label" for="title">영상 제목</label>
+                <input id="title" class="upload-input" type="text" placeholder="시청자에게 보여줄 제목을 입력하세요" maxlength="120">
+            </div>
+            <div class="upload-field">
+                <span class="upload-label">영상 파일</span>
+                <label class="upload-dropzone" id="dropzone">
+                    <input id="videoFile" type="file" accept="video/*">
+                    <span class="upload-drop-icon">🎬</span>
+                    <span class="upload-drop-title" id="dropTitle">클릭하거나 영상 파일을 여기로 끌어다 놓으세요</span>
+                    <span class="upload-drop-hint">지원 형식: MP4, WebM, MOV, MKV, AVI</span>
+                </label>
+            </div>
+            <div id="previewBox" class="upload-preview" hidden>
+                <video id="previewVideo" controls muted playsinline></video>
+                <div class="upload-file-meta">
+                    <span id="fileNameText"></span>
+                    <span id="fileSizeText"></span>
+                </div>
+            </div>
+            <div class="upload-actions">
+                <button id="uploadButton" class="upload-submit-btn" type="button">NOVA에 게시하기</button>
+            </div>
+        </div>
+        <p id="message" aria-live="polite"></p>
+    </section>
 </main>
 <script type="module">
 import { API_BASE_URL } from "./api-config.js";
@@ -49,14 +78,55 @@ const authGate = document.getElementById("authGate");
 const uploadForm = document.getElementById("uploadForm");
 const titleInput = document.getElementById("title");
 const fileInput = document.getElementById("videoFile");
+const dropzone = document.getElementById("dropzone");
+const dropTitle = document.getElementById("dropTitle");
+const previewBox = document.getElementById("previewBox");
+const previewVideo = document.getElementById("previewVideo");
+const fileNameText = document.getElementById("fileNameText");
+const fileSizeText = document.getElementById("fileSizeText");
 const button = document.getElementById("uploadButton");
 const message = document.getElementById("message");
+let previewUrl = null;
 
 function redirectToLogin() {
     sessionStorage.setItem("nova_login_return_to", "upload.html");
     authGate.textContent = "로그인이 필요합니다. 로그인 페이지로 이동합니다...";
     location.replace("login.html?returnTo=upload.html");
 }
+
+function updateSelectedFile(file) {
+    if (previewUrl) {
+        URL.revokeObjectURL(previewUrl);
+        previewUrl = null;
+    }
+    if (!file) {
+        previewBox.hidden = true;
+        previewVideo.removeAttribute("src");
+        dropTitle.textContent = "클릭하거나 영상 파일을 여기로 끌어다 놓으세요";
+        return;
+    }
+    previewUrl = URL.createObjectURL(file);
+    previewVideo.src = previewUrl;
+    fileNameText.textContent = file.name;
+    fileSizeText.textContent = `${(file.size / (1024 * 1024)).toFixed(1)} MB`;
+    dropTitle.textContent = "다른 영상으로 변경하려면 클릭하세요";
+    previewBox.hidden = false;
+    if (!titleInput.value.trim()) {
+        titleInput.value = file.name.replace(/\.[^.]+$/, "");
+    }
+}
+
+fileInput.addEventListener("change", () => updateSelectedFile(fileInput.files[0]));
+dropzone.addEventListener("dragover", (e) => { e.preventDefault(); dropzone.classList.add("is-dragover"); });
+dropzone.addEventListener("dragleave", () => dropzone.classList.remove("is-dragover"));
+dropzone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropzone.classList.remove("is-dragover");
+    if (e.dataTransfer.files?.length) {
+        fileInput.files = e.dataTransfer.files;
+        updateSelectedFile(e.dataTransfer.files[0]);
+    }
+});
 
 async function ensureAuthenticated() {
     const token = sessionStorage.getItem(ONEID_TOKEN_KEY) || localStorage.getItem(ONEID_TOKEN_KEY);
@@ -99,7 +169,8 @@ async function uploadVideo() {
     if (!title) { message.textContent = "영상 제목을 입력하세요."; return; }
     if (!file) { message.textContent = "영상을 선택하세요."; return; }
     button.disabled = true;
-    message.textContent = "영상 업로드 중...";
+    button.textContent = "업로드 중...";
+    message.textContent = "영상을 NOVA 서버로 전송하고 있습니다...";
     try {
         const form = new FormData();
         form.append("title", title);
@@ -109,20 +180,22 @@ async function uploadVideo() {
             headers: { Authorization: `Bearer ${oneidToken}` },
             body: form
         });
-        const result = await response.json();
+        const result = await response.json().catch(() => ({}));
         if (response.status === 401) {
             redirectToLogin();
             return;
         }
         if (!response.ok) throw new Error(result.detail || "업로드에 실패했습니다.");
-        message.textContent = "업로드가 완료됐습니다.";
+        message.textContent = "업로드가 완료됐습니다!";
         titleInput.value = "";
         fileInput.value = "";
+        updateSelectedFile(null);
     } catch (error) {
         console.error(error);
         message.textContent = `업로드 실패: ${error.message}`;
     } finally {
         button.disabled = false;
+        button.textContent = "NOVA에 게시하기";
     }
 }
 </script>
