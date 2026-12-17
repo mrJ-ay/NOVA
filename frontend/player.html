@@ -1,40 +1,285 @@
 <!DOCTYPE html>
 <html lang="ko">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>NOVA 플레이어</title>
-    <link rel="stylesheet" href="style.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NOVA 플레이어</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css?v=20261217yt" />
 </head>
 <body>
-<header class="navbar"><div class="logo">NOVA</div><div class="nav-buttons"><a href="index.html">홈</a><a href="upload.html">업로드</a></div></header>
-<main class="player-page">
-    <div class="player"><video id="player" controls playsinline></video></div>
-    <h1 id="videoTitle">영상을 불러오는 중...</h1>
-    <p id="videoInfo">NOVA</p>
-</main>
-<script type="module">
-import { API_BASE_URL } from "./api-config.js";
-import { initAuthNav } from "./auth-nav.js";
+  <header class="navbar yt-header">
+    <div class="yt-left">
+      <a href="index.html" class="logo yt-logo">
+        <span class="yt-play-badge">▶</span>
+        <span>NOVA</span>
+        <sup>KR</sup>
+      </a>
+    </div>
 
-initAuthNav();
-const videoId = new URLSearchParams(location.search).get("video");
-const player = document.getElementById("player");
-const title = document.getElementById("videoTitle");
-async function loadVideo() {
-    if (!videoId) { title.textContent = "영상 주소가 올바르지 않습니다."; return; }
-    try {
+    <form class="search yt-search" id="watchSearchForm" role="search">
+      <input id="watchSearchInput" type="search" placeholder="검색" aria-label="영상 제목 검색" />
+      <button type="submit" aria-label="검색">🔍</button>
+    </form>
+
+    <div class="nav-buttons yt-right">
+      <a href="upload.html" class="yt-create-btn">＋ 만들기</a>
+      <a href="index.html">홈</a>
+      <a href="login.html">ONEID 로그인</a>
+    </div>
+  </header>
+
+  <main class="watch-layout">
+    <section class="watch-primary">
+      <div class="player watch-player">
+        <video id="player" controls autoplay playsinline></video>
+      </div>
+
+      <h1 id="videoTitle" class="watch-title">영상을 불러오는 중...</h1>
+
+      <div class="watch-actions-bar">
+        <div class="watch-channel">
+          <div class="yt-avatar lg" id="channelAvatar">N</div>
+          <div>
+            <strong class="watch-channel-name">NOVA Studio</strong>
+            <span class="watch-channel-sub" id="subCountText">구독자 1.2만명</span>
+          </div>
+          <button type="button" class="yt-sub-btn" id="subBtn">구독</button>
+        </div>
+
+        <div class="watch-pills">
+          <button type="button" class="yt-pill-btn" id="likeBtn">👍 <span id="likeCount">0</span></button>
+          <button type="button" class="yt-pill-btn" id="shareBtn">🔗 공유</button>
+          <label class="yt-pill-btn yt-autoplay-pill">
+            <input type="checkbox" id="autoplayToggle" checked />
+            <span>자동재생</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="watch-desc-box">
+        <div class="watch-desc-meta" id="videoInfo">NOVA 아카이브</div>
+        <p class="watch-desc-text">NOVA 동영상 스트리밍 플랫폼에서 제공하는 영상입니다. 우측 목록에서 다음 동영상을 이어서 시청하거나 아래 댓글을 남겨보세요.</p>
+      </div>
+
+      <section class="watch-comments">
+        <h2 id="commentsTitle">댓글 0개</h2>
+        <form id="commentForm" class="comment-form">
+          <input type="text" id="commentInput" placeholder="댓글 추가..." maxlength="300" required />
+          <button type="submit">댓글</button>
+        </form>
+        <div id="commentsList" class="comments-list"></div>
+      </section>
+    </section>
+
+    <aside class="watch-secondary">
+      <h2 class="upnext-heading">다음 동영상</h2>
+      <div id="upNextList" class="upnext-list">
+        <p class="yt-empty">추천 영상을 불러오는 중...</p>
+      </div>
+    </aside>
+  </main>
+
+  <script type="module">
+    import { API_BASE_URL } from "./api-config.js";
+    import { initAuthNav } from "./auth-nav.js";
+
+    initAuthNav();
+    const videoId = new URLSearchParams(location.search).get("video");
+    const player = document.getElementById("player");
+    const titleEl = document.getElementById("videoTitle");
+    const videoInfoEl = document.getElementById("videoInfo");
+    const channelAvatarEl = document.getElementById("channelAvatar");
+    const subBtn = document.getElementById("subBtn");
+    const subCountText = document.getElementById("subCountText");
+    const likeBtn = document.getElementById("likeBtn");
+    const likeCountEl = document.getElementById("likeCount");
+    const shareBtn = document.getElementById("shareBtn");
+    const autoplayToggle = document.getElementById("autoplayToggle");
+    const commentForm = document.getElementById("commentForm");
+    const commentInput = document.getElementById("commentInput");
+    const commentsTitle = document.getElementById("commentsTitle");
+    const commentsList = document.getElementById("commentsList");
+    const upNextList = document.getElementById("upNextList");
+    const watchSearchForm = document.getElementById("watchSearchForm");
+    const watchSearchInput = document.getElementById("watchSearchInput");
+
+    const LIKES_KEY = "nova_liked_videos_v1";
+    const HISTORY_KEY = "nova_watch_history_v1";
+    const SUB_KEY = "nova_subscribed_v1";
+    const COMMENTS_KEY = `nova_comments_${videoId || "none"}`;
+
+    let nextVideoId = null;
+
+    function recordHistory(id) {
+      if (!id) return;
+      try {
+        const list = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]").filter((x) => String(x) !== String(id));
+        list.unshift(String(id));
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, 40)));
+      } catch {}
+    }
+
+    function renderLikeState() {
+      if (!videoId) return;
+      let map = {};
+      try { map = JSON.parse(localStorage.getItem(LIKES_KEY) || "{}"); } catch {}
+      const entry = map[videoId] || { liked: false, count: 12 };
+      likeBtn.classList.toggle("active", Boolean(entry.liked));
+      likeCountEl.textContent = String(entry.count);
+    }
+
+    likeBtn.addEventListener("click", () => {
+      if (!videoId) return;
+      let map = {};
+      try { map = JSON.parse(localStorage.getItem(LIKES_KEY) || "{}"); } catch {}
+      const cur = map[videoId] || { liked: false, count: 12 };
+      cur.liked = !cur.liked;
+      cur.count = Math.max(0, cur.count + (cur.liked ? 1 : -1));
+      map[videoId] = cur;
+      localStorage.setItem(LIKES_KEY, JSON.stringify(map));
+      renderLikeState();
+    });
+
+    function renderSubState() {
+      const subbed = localStorage.getItem(SUB_KEY) === "1";
+      subBtn.classList.toggle("subscribed", subbed);
+      subBtn.textContent = subbed ? "구독중" : "구독";
+      subCountText.textContent = subbed ? "구독자 1.2만명 · 알림 설정" : "구독자 1.2만명";
+    }
+
+    subBtn.addEventListener("click", () => {
+      const next = localStorage.getItem(SUB_KEY) !== "1";
+      localStorage.setItem(SUB_KEY, next ? "1" : "0");
+      renderSubState();
+    });
+
+    shareBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(location.href);
+        shareBtn.textContent = "✓ 링크 복사됨";
+        setTimeout(() => { shareBtn.textContent = "🔗 공유"; }, 1800);
+      } catch {}
+    });
+
+    function getComments() {
+      try { return JSON.parse(localStorage.getItem(COMMENTS_KEY) || "[]"); } catch { return []; }
+    }
+
+    function renderComments() {
+      const list = getComments();
+      commentsTitle.textContent = `댓글 ${list.length}개`;
+      commentsList.replaceChildren();
+      list.forEach((c) => {
+        const row = document.createElement("div");
+        row.className = "comment-row";
+        const av = document.createElement("div");
+        av.className = "yt-avatar sm";
+        av.textContent = (c.author || "시").charAt(0).toUpperCase();
+        const body = document.createElement("div");
+        const head = document.createElement("div");
+        head.className = "comment-head";
+        head.innerHTML = `<strong></strong><span></span>`;
+        head.querySelector("strong").textContent = c.author;
+        head.querySelector("span").textContent = c.at;
+        const txt = document.createElement("p");
+        txt.textContent = c.text;
+        body.append(head, txt);
+        row.append(av, body);
+        commentsList.appendChild(row);
+      });
+    }
+
+    commentForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const text = commentInput.value.trim();
+      if (!text) return;
+      let author = "아뜰리에 시청자";
+      try {
+        const u = JSON.parse(localStorage.getItem("nova_oneid_user") || localStorage.getItem("oneid_user") || "null");
+        if (u?.nickname) author = u.nickname;
+      } catch {}
+      const list = getComments();
+      list.unshift({ author, text, at: "방금 전" });
+      localStorage.setItem(COMMENTS_KEY, JSON.stringify(list));
+      commentInput.value = "";
+      renderComments();
+    });
+
+    watchSearchForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const q = watchSearchInput.value.trim();
+      location.href = q ? `index.html?q=${encodeURIComponent(q)}` : "index.html";
+    });
+
+    async function loadUpNext() {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/videos`);
+        const videos = await res.json();
+        if (!res.ok || !Array.isArray(videos)) return;
+        const others = videos.filter((v) => String(v.id) !== String(videoId));
+        nextVideoId = others[0]?.id || null;
+        upNextList.replaceChildren();
+        if (!others.length) {
+          upNextList.innerHTML = '<p class="yt-empty">다른 동영상이 없습니다.</p>';
+          return;
+        }
+        others.slice(0, 12).forEach((v) => {
+          const item = document.createElement("a");
+          item.className = "upnext-card";
+          item.href = `player.html?video=${encodeURIComponent(v.id)}`;
+          const vid = document.createElement("video");
+          vid.src = v.url;
+          vid.muted = true;
+          vid.preload = "metadata";
+          vid.playsInline = true;
+          const meta = document.createElement("div");
+          meta.className = "upnext-meta";
+          const h3 = document.createElement("h3");
+          h3.textContent = v.title;
+          const p = document.createElement("p");
+          p.textContent = "NOVA Studio";
+          meta.append(h3, p);
+          item.append(vid, meta);
+          upNextList.appendChild(item);
+        });
+      } catch {}
+    }
+
+    player.addEventListener("ended", () => {
+      if (autoplayToggle.checked && nextVideoId) {
+        location.href = `player.html?video=${encodeURIComponent(nextVideoId)}`;
+      }
+    });
+
+    async function loadVideo() {
+      if (!videoId) {
+        titleEl.textContent = "영상 주소가 올바르지 않습니다.";
+        return;
+      }
+      try {
         const response = await fetch(`${API_BASE_URL}/api/videos/${encodeURIComponent(videoId)}`);
         const video = await response.json();
         if (!response.ok) throw new Error(video.detail || "영상을 찾을 수 없습니다.");
-        title.textContent = video.title;
+        document.title = `${video.title} - NOVA`;
+        titleEl.textContent = video.title;
+        channelAvatarEl.textContent = (video.title || "N").trim().charAt(0).toUpperCase();
+        videoInfoEl.textContent = `NOVA Studio · ID ${video.id}`;
         player.src = video.url;
-    } catch (error) {
+        recordHistory(video.id);
+      } catch (error) {
         console.error(error);
-        title.textContent = `영상 재생 실패: ${error.message}`;
+        titleEl.textContent = `영상 재생 실패: ${error.message}`;
+      }
     }
-}
-loadVideo();
-</script>
+
+    renderLikeState();
+    renderSubState();
+    renderComments();
+    loadVideo();
+    loadUpNext();
+  </script>
 </body>
 </html>

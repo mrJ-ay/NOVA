@@ -1,83 +1,280 @@
 <!DOCTYPE html>
 <html lang="ko">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>NOVA</title>
-    <link rel="stylesheet" href="style.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NOVA</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css?v=20261217yt" />
 </head>
 <body>
-<header class="navbar">
-    <div class="logo">NOVA</div>
-    <form class="search" id="searchForm" role="search">
-        <input id="searchInput" type="search" placeholder="영상 제목 검색" aria-label="영상 제목 검색">
-        <button type="submit">검색</button>
+  <header class="navbar yt-header">
+    <div class="yt-left">
+      <button type="button" class="icon-btn" id="menuToggleBtn" aria-label="메뉴 열기">☰</button>
+      <a href="index.html" class="logo yt-logo">
+        <span class="yt-play-badge">▶</span>
+        <span>NOVA</span>
+        <sup>KR</sup>
+      </a>
+    </div>
+
+    <form class="search yt-search" id="searchForm" role="search">
+      <input id="searchInput" type="search" placeholder="검색" aria-label="영상 제목 검색" />
+      <button type="submit" aria-label="검색">🔍</button>
     </form>
-    <div class="nav-buttons"><a href="https://oneid-helpdesk.onrender.com/?service=NOVA" target="_blank" rel="noopener">고객센터</a><a href="login.html">ONEID 로그인</a><a href="upload.html">업로드</a></div>
-</header>
-<main class="container">
-    <h1 id="pageTitle">최신 영상</h1>
-    <section id="videoGrid" class="video-grid" aria-live="polite"><p>영상을 불러오는 중...</p></section>
-</main>
-<script type="module">
-import { API_BASE_URL } from "./api-config.js";
-import { initAuthNav } from "./auth-nav.js";
 
-initAuthNav();
-const videoGrid = document.getElementById("videoGrid");
-const searchForm = document.getElementById("searchForm");
-const searchInput = document.getElementById("searchInput");
-const pageTitle = document.getElementById("pageTitle");
-let allVideos = [];
+    <div class="nav-buttons yt-right">
+      <a href="upload.html" class="yt-create-btn">＋ 만들기</a>
+      <a href="https://oneid-helpdesk.onrender.com/?service=NOVA" target="_blank" rel="noopener">고객센터</a>
+      <a href="login.html">ONEID 로그인</a>
+    </div>
+  </header>
 
-function renderVideos(query = "") {
-    const normalizedQuery = query.trim().toLocaleLowerCase();
-    const filtered = allVideos.filter(v => (v.title || "").toLocaleLowerCase().includes(normalizedQuery));
-    videoGrid.replaceChildren();
-    pageTitle.textContent = normalizedQuery ? `검색 결과 (${filtered.length})` : "최신 영상";
-    if (!filtered.length) {
+  <div class="yt-shell" id="ytShell">
+    <aside class="yt-sidebar" id="ytSidebar">
+      <button type="button" class="side-item active" data-filter="all"><span>🏠</span><span>홈</span></button>
+      <button type="button" class="side-item" data-filter="random"><span>⚡</span><span>랜덤 쇼츠</span></button>
+      <button type="button" class="side-item" data-filter="liked"><span>👍</span><span>좋아요한 영상</span></button>
+      <button type="button" class="side-item" data-filter="history"><span>🕒</span><span>시청 기록</span></button>
+      <div class="side-divider"></div>
+      <a class="side-item" href="upload.html"><span>🎬</span><span>내 동영상 업로드</span></a>
+      <a class="side-item" href="https://atelier-j.vercel.app" target="_blank" rel="noopener"><span>🌐</span><span>ATELIER J</span></a>
+    </aside>
+
+    <main class="yt-content">
+      <div class="yt-chips" id="chipsBar">
+        <button type="button" class="yt-chip active" data-filter="all">전체</button>
+        <button type="button" class="yt-chip" data-filter="latest">최신 업로드</button>
+        <button type="button" class="yt-chip" data-filter="liked">좋아요 표시한 영상</button>
+        <button type="button" class="yt-chip" data-filter="history">최근 본 영상</button>
+        <button type="button" class="yt-chip" data-filter="random">아무거나 재생 ▶</button>
+      </div>
+
+      <h1 id="pageTitle" class="yt-section-title" hidden>최신 영상</h1>
+      <section id="videoGrid" class="video-grid yt-grid" aria-live="polite">
+        <p class="yt-empty">영상을 불러오는 중...</p>
+      </section>
+    </main>
+  </div>
+
+  <script type="module">
+    import { API_BASE_URL } from "./api-config.js";
+    import { initAuthNav } from "./auth-nav.js";
+
+    initAuthNav();
+    const ytShell = document.getElementById("ytShell");
+    const menuToggleBtn = document.getElementById("menuToggleBtn");
+    const videoGrid = document.getElementById("videoGrid");
+    const searchForm = document.getElementById("searchForm");
+    const searchInput = document.getElementById("searchInput");
+    const pageTitle = document.getElementById("pageTitle");
+
+    const LIKES_KEY = "nova_liked_videos_v1";
+    const HISTORY_KEY = "nova_watch_history_v1";
+    let allVideos = [];
+    let currentFilter = "all";
+
+    function getLikedMap() {
+      try { return JSON.parse(localStorage.getItem(LIKES_KEY) || "{}"); } catch { return {}; }
+    }
+    function getHistoryIds() {
+      try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]"); } catch { return []; }
+    }
+
+    function formatDuration(sec) {
+      if (!Number.isFinite(sec) || sec <= 0) return "";
+      const s = Math.floor(sec);
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const r = s % 60;
+      if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+      return `${m}:${String(r).padStart(2, "0")}`;
+    }
+
+    function formatRelativeTime(iso) {
+      if (!iso) return "최근";
+      const diff = Math.max(0, Date.now() - new Date(iso).getTime());
+      const mins = Math.floor(diff / 60000);
+      if (mins < 1) return "방금 전";
+      if (mins < 60) return `${mins}분 전`;
+      const hours = Math.floor(mins / 60);
+      if (hours < 24) return `${hours}시간 전`;
+      const days = Math.floor(hours / 24);
+      if (days < 30) return `${days}일 전`;
+      const months = Math.floor(days / 30);
+      if (months < 12) return `${months}개월 전`;
+      return `${Math.floor(months / 12)}년 전`;
+    }
+
+    function getFilteredVideos(query = "") {
+      const q = query.trim().toLocaleLowerCase();
+      let list = [...allVideos];
+
+      if (currentFilter === "liked") {
+        const likes = getLikedMap();
+        list = list.filter((v) => likes[v.id]?.liked);
+      } else if (currentFilter === "history") {
+        const hist = getHistoryIds();
+        const byId = new Map(list.map((v) => [String(v.id), v]));
+        list = hist.map((id) => byId.get(String(id))).filter(Boolean);
+      }
+
+      if (q) {
+        list = list.filter((v) => (v.title || "").toLocaleLowerCase().includes(q));
+      }
+      return list;
+    }
+
+    function renderVideos(query = "") {
+      const normalizedQuery = query.trim();
+      const filtered = getFilteredVideos(normalizedQuery);
+      videoGrid.replaceChildren();
+
+      if (normalizedQuery || currentFilter !== "all") {
+        const labels = {
+          latest: "최신 업로드",
+          liked: "좋아요 표시한 영상",
+          history: "시청 기록",
+        };
+        pageTitle.hidden = false;
+        pageTitle.textContent = normalizedQuery
+          ? `'${normalizedQuery}' 검색 결과 (${filtered.length})`
+          : `${labels[currentFilter] || "동영상"} (${filtered.length})`;
+      } else {
+        pageTitle.hidden = true;
+      }
+
+      if (!filtered.length) {
         const p = document.createElement("p");
-        p.textContent = normalizedQuery ? "검색 결과가 없습니다. 다른 제목으로 검색해 보세요." : "아직 업로드된 영상이 없습니다.";
+        p.className = "yt-empty";
+        p.textContent = normalizedQuery
+          ? "검색 결과가 없습니다. 다른 키워드로 검색해 보세요."
+          : currentFilter === "liked"
+            ? "아직 좋아요를 누른 영상이 없습니다."
+            : currentFilter === "history"
+              ? "아직 시청한 영상이 없습니다."
+              : "아직 업로드된 영상이 없습니다.";
         videoGrid.appendChild(p);
         return;
-    }
-    filtered.forEach(v => {
+      }
+
+      filtered.forEach((v) => {
         const card = document.createElement("article");
-        card.className = "video-card";
+        card.className = "video-card yt-card";
+
+        const thumbWrap = document.createElement("div");
+        thumbWrap.className = "yt-thumb-wrap";
+
         const preview = document.createElement("video");
         preview.className = "thumbnail-video";
         preview.src = v.url;
         preview.muted = true;
+        preview.loop = true;
         preview.preload = "metadata";
         preview.playsInline = true;
+
+        const durBadge = document.createElement("span");
+        durBadge.className = "yt-duration";
+        durBadge.hidden = true;
+        preview.addEventListener("loadedmetadata", () => {
+          const text = formatDuration(preview.duration);
+          if (text) {
+            durBadge.textContent = text;
+            durBadge.hidden = false;
+          }
+        });
+
+        thumbWrap.addEventListener("mouseenter", () => {
+          preview.play().catch(() => {});
+        });
+        thumbWrap.addEventListener("mouseleave", () => {
+          preview.pause();
+          preview.currentTime = 0;
+        });
+
+        thumbWrap.append(preview, durBadge);
+
+        const infoRow = document.createElement("div");
+        infoRow.className = "yt-card-info";
+
+        const avatar = document.createElement("div");
+        avatar.className = "yt-avatar";
+        avatar.textContent = (v.title || "N").trim().charAt(0).toUpperCase();
+
+        const meta = document.createElement("div");
+        meta.className = "yt-card-meta";
+
         const title = document.createElement("h2");
         title.textContent = v.title;
-        const label = document.createElement("p");
-        label.textContent = "NOVA";
-        card.append(preview, title, label);
-        card.addEventListener("click", () => location.href = `player.html?video=${encodeURIComponent(v.id)}`);
-        videoGrid.appendChild(card);
-    });
-}
 
-async function loadVideos() {
-    try {
+        const channel = document.createElement("p");
+        channel.className = "yt-channel";
+        channel.textContent = "NOVA Studio";
+
+        const sub = document.createElement("p");
+        sub.className = "yt-sub";
+        sub.textContent = formatRelativeTime(v.created_at);
+
+        meta.append(title, channel, sub);
+        infoRow.append(avatar, meta);
+        card.append(thumbWrap, infoRow);
+        card.addEventListener("click", () => {
+          location.href = `player.html?video=${encodeURIComponent(v.id)}`;
+        });
+        videoGrid.appendChild(card);
+      });
+    }
+
+    function setFilter(filter) {
+      if (filter === "random") {
+        if (allVideos.length) {
+          const pick = allVideos[Math.floor(Math.random() * allVideos.length)];
+          location.href = `player.html?video=${encodeURIComponent(pick.id)}`;
+        }
+        return;
+      }
+      currentFilter = filter;
+      document.querySelectorAll(".yt-chip, .side-item[data-filter]").forEach((el) => {
+        el.classList.toggle("active", el.dataset.filter === filter);
+      });
+      renderVideos(searchInput.value);
+    }
+
+    document.querySelectorAll(".yt-chip, .side-item[data-filter]").forEach((el) => {
+      el.addEventListener("click", () => setFilter(el.dataset.filter));
+    });
+
+    menuToggleBtn.addEventListener("click", () => {
+      ytShell.classList.toggle("sidebar-collapsed");
+    });
+
+    async function loadVideos() {
+      try {
         const response = await fetch(`${API_BASE_URL}/api/videos`);
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || "영상 목록을 불러오지 못했습니다.");
         allVideos = data;
+        const urlQ = new URLSearchParams(location.search).get("q");
+        if (urlQ) searchInput.value = urlQ;
         renderVideos(searchInput.value);
-    } catch (error) {
+      } catch (error) {
         console.error(error);
         videoGrid.replaceChildren();
         const p = document.createElement("p");
+        p.className = "yt-empty";
         p.textContent = `영상 목록을 불러오지 못했습니다: ${error.message}`;
         videoGrid.appendChild(p);
+      }
     }
-}
-searchForm.addEventListener("submit", e => { e.preventDefault(); renderVideos(searchInput.value); });
-searchInput.addEventListener("input", () => renderVideos(searchInput.value));
-loadVideos();
-</script>
+
+    searchForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      renderVideos(searchInput.value);
+    });
+    searchInput.addEventListener("input", () => renderVideos(searchInput.value));
+    loadVideos();
+  </script>
 </body>
 </html>
