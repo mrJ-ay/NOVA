@@ -15,6 +15,8 @@ services:
         sync: false
       - key: ONEID_API_URL
         sync: false
+      - key: DATABASE_URL
+        sync: false
 
   - type: web
     name: nova-frontend

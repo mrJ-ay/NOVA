@@ -3,6 +3,8 @@ from uuid import uuid4
 from urllib.parse import quote
 
 import httpx
+import psycopg
+from psycopg.rows import dict_row
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,8 +20,42 @@ app.add_middleware(
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY", "")
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 ONEID_API_URL = os.environ.get("ONEID_API_URL", "https://oneid-ruddy.vercel.app").rstrip("/")
 ALLOWED_EXTENSIONS = {".mp4", ".webm", ".mov", ".mkv", ".avi"}
+
+_neon_ready = False
+
+
+def get_neon_conn():
+    if not DATABASE_URL:
+        return None
+    conn = psycopg.connect(DATABASE_URL, row_factory=dict_row)
+    global _neon_ready
+    if not _neon_ready:
+        with conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS nova_video_stats (
+                    video_id TEXT PRIMARY KEY,
+                    like_count INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS nova_comments (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    video_id TEXT NOT NULL,
+                    nickname TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE TABLE IF NOT EXISTS nova_follows (
+                    target_name TEXT NOT NULL,
+                    follower_id TEXT NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (target_name, follower_id)
+                );
+            """)
+        conn.commit()
+        _neon_ready = True
+    return conn
 
 class OneIDCompleteRequest(BaseModel):
     legacy_email: str | None = None
@@ -99,6 +135,16 @@ async def get_video(video_id: str):
     video["url"] = f"{SUPABASE_URL}/storage/v1/object/public/videos/{path}"
     video.setdefault("like_count", 0)
     video.setdefault("uploader_name", "NOVA Studio")
+    neon = get_neon_conn()
+    if neon:
+        try:
+            with neon, neon.cursor() as cur:
+                cur.execute("SELECT like_count FROM nova_video_stats WHERE video_id = %s", (video_id,))
+                stat = cur.fetchone()
+                if stat:
+                    video["like_count"] = int(stat["like_count"] or 0)
+        except Exception:
+            pass
     return video
 
 
@@ -275,6 +321,28 @@ class LikeInput(BaseModel):
 
 
 async def _get_channel_stats(client: httpx.AsyncClient, channel_name: str, follower_id: str | None = None) -> dict:
+    neon = get_neon_conn()
+    if neon:
+        try:
+            with neon, neon.cursor() as cur:
+                cur.execute("SELECT COUNT(*) AS cnt FROM nova_follows WHERE target_name = %s", (channel_name,))
+                total = int(cur.fetchone()["cnt"] or 0)
+                following = False
+                if follower_id:
+                    cur.execute(
+                        "SELECT 1 FROM nova_follows WHERE target_name = %s AND follower_id = %s LIMIT 1",
+                        (channel_name, follower_id),
+                    )
+                    following = bool(cur.fetchone())
+                return {
+                    "channel_name": channel_name,
+                    "follower_count": total,
+                    "following": following,
+                    "verified": total >= 1000,
+                }
+        except Exception:
+            return {"channel_name": channel_name, "follower_count": 0, "following": False, "verified": False}
+
     headers = service_headers()
     try:
         cnt_res = await client.get(
@@ -327,6 +395,27 @@ async def toggle_follow(channel_name: str, authorization: str | None = Header(de
     if not follower_id:
         raise HTTPException(status_code=401, detail="ONEID 로그인 후 팔로우할 수 있습니다.")
 
+    neon = get_neon_conn()
+    if neon:
+        with neon, neon.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM nova_follows WHERE target_name = %s AND follower_id = %s LIMIT 1",
+                (channel_name, follower_id),
+            )
+            if cur.fetchone():
+                cur.execute(
+                    "DELETE FROM nova_follows WHERE target_name = %s AND follower_id = %s",
+                    (channel_name, follower_id),
+                )
+            else:
+                cur.execute(
+                    "INSERT INTO nova_follows (target_name, follower_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                    (channel_name, follower_id),
+                )
+            neon.commit()
+        async with httpx.AsyncClient(timeout=5) as client:
+            return await _get_channel_stats(client, channel_name, follower_id)
+
     headers = service_headers()
     async with httpx.AsyncClient(timeout=20) as client:
         chk = await client.get(
@@ -356,6 +445,22 @@ async def toggle_follow(channel_name: str, authorization: str | None = Header(de
 
 @app.get("/api/videos/{video_id}/comments")
 async def list_comments(video_id: str):
+    neon = get_neon_conn()
+    if neon:
+        with neon, neon.cursor() as cur:
+            cur.execute(
+                """
+                SELECT c.id::text AS id, c.video_id, c.nickname, c.content, c.created_at,
+                       COALESCE((SELECT COUNT(*) FROM nova_follows f WHERE f.target_name = c.nickname), 0) >= 1000 AS verified
+                FROM nova_comments c
+                WHERE c.video_id = %s
+                ORDER BY c.created_at DESC
+                LIMIT 100
+                """,
+                (video_id,),
+            )
+            return cur.fetchall()
+
     headers = service_headers()
     async with httpx.AsyncClient(timeout=20) as client:
         response = await client.get(
@@ -398,6 +503,21 @@ async def create_comment(
         except HTTPException:
             pass
 
+    neon = get_neon_conn()
+    if neon:
+        with neon, neon.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO nova_comments (video_id, nickname, content)
+                VALUES (%s, %s, %s)
+                RETURNING id::text AS id, video_id, nickname, content, created_at
+                """,
+                (video_id, nickname[:40], content),
+            )
+            row = cur.fetchone()
+            neon.commit()
+            return row
+
     headers = service_headers()
     async with httpx.AsyncClient(timeout=20) as client:
         response = await client.post(
@@ -412,8 +532,25 @@ async def create_comment(
 
 @app.post("/api/videos/{video_id}/like")
 async def toggle_video_like(video_id: str, payload: LikeInput):
-    headers = service_headers()
     delta = 1 if payload.delta >= 0 else -1
+    neon = get_neon_conn()
+    if neon:
+        with neon, neon.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO nova_video_stats (video_id, like_count)
+                VALUES (%s, GREATEST(0, %s))
+                ON CONFLICT (video_id) DO UPDATE
+                SET like_count = GREATEST(0, nova_video_stats.like_count + %s)
+                RETURNING like_count
+                """,
+                (video_id, delta, delta),
+            )
+            new_count = int(cur.fetchone()["like_count"])
+            neon.commit()
+        return {"video_id": video_id, "like_count": new_count}
+
+    headers = service_headers()
     async with httpx.AsyncClient(timeout=20) as client:
         get_res = await client.get(
             f"{SUPABASE_URL}/rest/v1/videos",
