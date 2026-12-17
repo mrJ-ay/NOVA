@@ -24,7 +24,7 @@ SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 ONEID_API_URL = os.environ.get("ONEID_API_URL", "https://oneid-ruddy.vercel.app").rstrip("/")
 ALLOWED_EXTENSIONS = {".mp4", ".webm", ".mov", ".mkv", ".avi"}
-VIDEO_CHUNK_SIZE = 1024 * 1024  # 1 MB per chunk to avoid OOM on Render free tier
+VIDEO_CHUNK_SIZE = 4 * 1024 * 1024  # 4 MB per chunk for fast Neon writes without OOM
 
 _neon_ready = False
 
@@ -453,12 +453,9 @@ async def upload_video(
                             "INSERT INTO nova_video_chunks (video_id, chunk_index, data) VALUES (%s, %s, %s)",
                             (video_id, chunk_index, psycopg.Binary(chunk)),
                         )
-                    neon.commit()
                     chunk_index += 1
                 if total_size == 0:
-                    with neon.cursor() as cur:
-                        cur.execute("DELETE FROM nova_videos WHERE id = %s", (video_id,))
-                    neon.commit()
+                    neon.rollback()
                     raise HTTPException(status_code=400, detail="빈 영상 파일입니다.")
                 with neon.cursor() as cur:
                     cur.execute("UPDATE nova_videos SET file_size = %s WHERE id = %s", (total_size, video_id))

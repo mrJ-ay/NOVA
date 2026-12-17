@@ -684,6 +684,21 @@ body.upload-page {
   text-align: center;
   min-height: 18px;
 }
+.upload-progress-wrap {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: #1b1629;
+  overflow: hidden;
+  border: 1px solid #3c2d66;
+}
+.upload-progress-wrap[hidden] { display: none; }
+.upload-progress-bar {
+  width: 0%;
+  height: 100%;
+  background: linear-gradient(90deg, #7c3aed, #c084fc);
+  transition: width 0.15s ease;
+}
 
 @media (max-width: 1020px) {
   .watch-layout { grid-template-columns: 1fr; }
