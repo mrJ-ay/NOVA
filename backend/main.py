@@ -27,6 +27,7 @@ ALLOWED_EXTENSIONS = {".mp4", ".webm", ".mov", ".mkv", ".avi"}
 VIDEO_CHUNK_SIZE = 4 * 1024 * 1024  # 4 MB per chunk for fast Neon writes without OOM
 
 _neon_ready = False
+_video_meta_cache: dict[str, tuple[str, int, list[tuple[int, int, int]]]] = {}
 
 
 def get_neon_conn():
@@ -227,105 +228,117 @@ async def stream_video(video_id: str, request: Request):
     neon = get_neon_conn()
     if not neon:
         raise HTTPException(status_code=404, detail="영상을 찾을 수 없습니다.")
-    with neon, neon.cursor() as cur:
-        cur.execute("SELECT content_type, file_size, video_data FROM nova_videos WHERE id = %s LIMIT 1", (video_id,))
-        row = cur.fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="영상을 찾을 수 없습니다.")
 
-    content_type = row.get("content_type") or "video/mp4"
-    file_size = int(row.get("file_size") or 0)
     range_header = request.headers.get("range")
+    cached = _video_meta_cache.get(video_id)
 
-    if file_size > 0:
-        with neon, neon.cursor() as cur:
-            cur.execute(
-                "SELECT chunk_index, octet_length(data) AS chunk_len FROM nova_video_chunks WHERE video_id = %s ORDER BY chunk_index",
-                (video_id,),
+    if cached is None:
+        with neon.cursor() as cur:
+            cur.execute("SELECT content_type, file_size, video_data FROM nova_videos WHERE id = %s LIMIT 1", (video_id,))
+            row = cur.fetchone()
+        if not row:
+            neon.close()
+            raise HTTPException(status_code=404, detail="영상을 찾을 수 없습니다.")
+
+        content_type = row.get("content_type") or "video/mp4"
+        file_size = int(row.get("file_size") or 0)
+        if file_size > 0:
+            with neon.cursor() as cur:
+                cur.execute(
+                    "SELECT chunk_index, octet_length(data) AS chunk_len FROM nova_video_chunks WHERE video_id = %s ORDER BY chunk_index",
+                    (video_id,),
+                )
+                chunk_rows = cur.fetchall()
+            if not chunk_rows:
+                neon.close()
+                raise HTTPException(status_code=404, detail="영상 데이터를 찾을 수 없습니다.")
+            ranges = []
+            offset = 0
+            for cr in chunk_rows:
+                clen = int(cr["chunk_len"])
+                ranges.append((int(cr["chunk_index"]), offset, offset + clen - 1))
+                offset += clen
+            actual_total = offset
+            if actual_total <= 0:
+                neon.close()
+                raise HTTPException(status_code=404, detail="영상 데이터를 찾을 수 없습니다.")
+            _video_meta_cache[video_id] = (content_type, actual_total, ranges)
+            cached = _video_meta_cache[video_id]
+        else:
+            neon.close()
+            if row.get("video_data") is None:
+                raise HTTPException(status_code=404, detail="영상을 찾을 수 없습니다.")
+            data = bytes(row["video_data"])
+            total = len(data)
+            if range_header and range_header.startswith("bytes="):
+                parts = range_header[6:].split("-", 1)
+                start = int(parts[0]) if parts[0] else 0
+                end = int(parts[1]) if len(parts) > 1 and parts[1] else total - 1
+                end = min(end, total - 1)
+                if start > end or start >= total:
+                    return Response(status_code=416, headers={"Content-Range": f"bytes */{total}"})
+                chunk = data[start : end + 1]
+                return Response(
+                    content=chunk,
+                    status_code=206,
+                    media_type=content_type,
+                    headers={
+                        "Content-Range": f"bytes {start}-{end}/{total}",
+                        "Accept-Ranges": "bytes",
+                        "Content-Length": str(len(chunk)),
+                        "Cache-Control": "public, max-age=3600",
+                    },
+                )
+            return Response(
+                content=data,
+                media_type=content_type,
+                headers={"Accept-Ranges": "bytes", "Content-Length": str(total), "Cache-Control": "public, max-age=3600"},
             )
-            chunk_rows = cur.fetchall()
-        if not chunk_rows:
-            raise HTTPException(status_code=404, detail="영상 데이터를 찾을 수 없습니다.")
 
-        ranges = []
-        offset = 0
-        for cr in chunk_rows:
-            clen = int(cr["chunk_len"])
-            ranges.append((int(cr["chunk_index"]), offset, offset + clen - 1))
-            offset += clen
-        actual_total = offset
-        if actual_total <= 0:
-            raise HTTPException(status_code=404, detail="영상 데이터를 찾을 수 없습니다.")
-
-        start = 0
-        end = actual_total - 1
-        status_code = 200
-        if range_header and range_header.startswith("bytes="):
-            parts = range_header[6:].split("-", 1)
-            start = int(parts[0]) if parts[0] else 0
-            end = int(parts[1]) if len(parts) > 1 and parts[1] else min(start + 4 * 1024 * 1024 - 1, actual_total - 1)
-            end = min(end, actual_total - 1)
-            if start > end or start >= actual_total:
-                return Response(status_code=416, headers={"Content-Range": f"bytes */{actual_total}"})
-            status_code = 206
-
-        needed = [(idx, cs, ce) for (idx, cs, ce) in ranges if ce >= start and cs <= end]
-        content_length = end - start + 1
-
-        def chunk_iterator():
-            conn = get_neon_conn()
-            if not conn:
-                return
-            try:
-                with conn, conn.cursor() as cur:
-                    for idx, cs, _ce in needed:
-                        cur.execute(
-                            "SELECT data FROM nova_video_chunks WHERE video_id = %s AND chunk_index = %s LIMIT 1",
-                            (video_id, idx),
-                        )
-                        c_row = cur.fetchone()
-                        if not c_row:
-                            break
-                        raw = bytes(c_row["data"])
-                        slice_start = max(0, start - cs)
-                        slice_end = min(len(raw), end - cs + 1)
-                        if slice_start < slice_end:
-                            yield raw[slice_start:slice_end]
-            finally:
-                conn.close()
-
-        headers = {"Accept-Ranges": "bytes", "Content-Length": str(content_length)}
-        if status_code == 206:
-            headers["Content-Range"] = f"bytes {start}-{end}/{actual_total}"
-        return StreamingResponse(chunk_iterator(), status_code=status_code, media_type=content_type, headers=headers)
-
-    if row.get("video_data") is None:
-        raise HTTPException(status_code=404, detail="영상을 찾을 수 없습니다.")
-    data = bytes(row["video_data"])
-    total = len(data)
+    content_type, actual_total, ranges = cached
+    start = 0
+    end = actual_total - 1
+    status_code = 200
     if range_header and range_header.startswith("bytes="):
         parts = range_header[6:].split("-", 1)
         start = int(parts[0]) if parts[0] else 0
-        end = int(parts[1]) if len(parts) > 1 and parts[1] else total - 1
-        end = min(end, total - 1)
-        if start > end or start >= total:
-            return Response(status_code=416, headers={"Content-Range": f"bytes */{total}"})
-        chunk = data[start : end + 1]
-        return Response(
-            content=chunk,
-            status_code=206,
-            media_type=content_type,
-            headers={
-                "Content-Range": f"bytes {start}-{end}/{total}",
-                "Accept-Ranges": "bytes",
-                "Content-Length": str(len(chunk)),
-            },
-        )
-    return Response(
-        content=data,
-        media_type=content_type,
-        headers={"Accept-Ranges": "bytes", "Content-Length": str(total)},
-    )
+        end = int(parts[1]) if len(parts) > 1 and parts[1] else min(start + 1024 * 1024 - 1, actual_total - 1)
+        end = min(end, actual_total - 1)
+        if start > end or start >= actual_total:
+            neon.close()
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{actual_total}"})
+        status_code = 206
+
+    needed = [(idx, cs, ce) for (idx, cs, ce) in ranges if ce >= start and cs <= end]
+    content_length = end - start + 1
+
+    def chunk_iterator():
+        try:
+            with neon.cursor() as cur:
+                for idx, cs, _ce in needed:
+                    cur.execute(
+                        "SELECT data FROM nova_video_chunks WHERE video_id = %s AND chunk_index = %s LIMIT 1",
+                        (video_id, idx),
+                    )
+                    c_row = cur.fetchone()
+                    if not c_row:
+                        break
+                    raw = bytes(c_row["data"])
+                    slice_start = max(0, start - cs)
+                    slice_end = min(len(raw), end - cs + 1)
+                    if slice_start < slice_end:
+                        yield raw[slice_start:slice_end]
+        finally:
+            neon.close()
+
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(content_length),
+        "Cache-Control": "public, max-age=3600",
+    }
+    if status_code == 206:
+        headers["Content-Range"] = f"bytes {start}-{end}/{actual_total}"
+    return StreamingResponse(chunk_iterator(), status_code=status_code, media_type=content_type, headers=headers)
 
 
 def verify_oneid_access_token(authorization: str | None) -> dict:
@@ -537,6 +550,7 @@ async def delete_video(
 
     neon = get_neon_conn()
     if neon:
+        _video_meta_cache.pop(video_id, None)
         with neon, neon.cursor() as cur:
             cur.execute("DELETE FROM nova_video_chunks WHERE video_id = %s", (video_id,))
             cur.execute("DELETE FROM nova_videos WHERE id = %s RETURNING id", (video_id,))
