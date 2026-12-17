@@ -68,7 +68,7 @@ async function ensureAuthenticated() {
         const res = await fetch(`${ONEID_API_URL}/api/auth/me`, {
             headers: { Authorization: `Bearer ${token}` }
         });
-        if (!res.ok) {
+        if (res.status === 401) {
             sessionStorage.removeItem(ONEID_TOKEN_KEY);
             localStorage.removeItem(ONEID_TOKEN_KEY);
             redirectToLogin();
@@ -78,8 +78,9 @@ async function ensureAuthenticated() {
         uploadForm.hidden = false;
         return token;
     } catch {
-        redirectToLogin();
-        return null;
+        authGate.hidden = true;
+        uploadForm.hidden = false;
+        return token;
     }
 }
 

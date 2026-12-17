@@ -125,7 +125,7 @@
     let currentChannelName = "NOVA Studio";
 
     function getAuthHeaders() {
-      const token = sessionStorage.getItem("oneid_access_token") || localStorage.getItem("oneid_access_token") || localStorage.getItem("nova_oneid_token") || localStorage.getItem("oneid_token");
+      const token = sessionStorage.getItem("nova_oneid_access_token") || localStorage.getItem("nova_oneid_access_token") || sessionStorage.getItem("oneid_access_token") || localStorage.getItem("oneid_access_token") || localStorage.getItem("nova_oneid_token") || localStorage.getItem("oneid_token");
       return token ? { Authorization: `Bearer ${token}` } : {};
     }
 

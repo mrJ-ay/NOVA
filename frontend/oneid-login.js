@@ -31,7 +31,7 @@ async function beginLogin() {
 }
 
 async function finishSiteLogin(choice) {
-    const token = sessionStorage.getItem(ONEID_TOKEN_KEY);
+    const token = sessionStorage.getItem(ONEID_TOKEN_KEY) || localStorage.getItem(ONEID_TOKEN_KEY);
     const response = await fetch(`${API_BASE_URL}/api/auth/oneid/complete`, {
         method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(choice),
     });
@@ -45,6 +45,34 @@ async function finishSiteLogin(choice) {
     const destination = safeReturnTo(sessionStorage.getItem(RETURN_KEY));
     sessionStorage.removeItem(RETURN_KEY);
     location.assign(destination);
+}
+
+async function redirectIfAlreadyLoggedIn() {
+    const params = new URLSearchParams(location.search);
+    if (params.get("code")) return;
+    const token = sessionStorage.getItem(ONEID_TOKEN_KEY) || localStorage.getItem(ONEID_TOKEN_KEY);
+    if (!token) return;
+    try {
+        const res = await fetch(`${ONEID_API_URL}/api/auth/me`, {
+            headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+            const user = await res.json().catch(() => null);
+            sessionStorage.setItem(ONEID_TOKEN_KEY, token);
+            if (user) {
+                sessionStorage.setItem("nova_user", JSON.stringify(user));
+                localStorage.setItem("nova_user", JSON.stringify(user));
+            }
+            const dest = safeReturnTo(params.get("returnTo") || sessionStorage.getItem(RETURN_KEY));
+            sessionStorage.removeItem(RETURN_KEY);
+            location.replace(dest);
+        } else if (res.status === 401) {
+            sessionStorage.removeItem(ONEID_TOKEN_KEY);
+            localStorage.removeItem(ONEID_TOKEN_KEY);
+            sessionStorage.removeItem("nova_user");
+            localStorage.removeItem("nova_user");
+        }
+    } catch {}
 }
 
 async function completeLogin() {
@@ -81,4 +109,5 @@ document.getElementById("linkLegacyButton").addEventListener("click", () => {
 });
 document.getElementById("createNewButton").addEventListener("click", () => finishSiteLogin({ create_new: true }).catch(error => { message.textContent = error.message; }));
 button.addEventListener("click", () => beginLogin().catch(error => { message.textContent = error.message; }));
+redirectIfAlreadyLoggedIn();
 completeLogin().catch(error => { message.textContent = error.message; });
